@@ -1,20 +1,25 @@
 #ifndef LIBRETRO
 #include "image.hpp"
+#include "replay.hpp"
 #include "translation.hpp"
 
 #if (defined(__linux__) && !defined(__ANDROID__) && !defined(WEBOS) && !defined(LIBRETRO)) || (defined(__FreeBSD__) && !defined(__PS4__)) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || (defined(__sun) && defined(__SVR4))
 #include "hasdeps.hpp"
+#ifndef SE_NO_LIBDLGMOD
 #include <libdlgmod/libdlgmod.h>
 #if !defined(USE_LIBDLGMOD)
 #define USE_LIBDLGMOD
+#endif
 #endif
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
 #include <sstream>
 #include <sys/stat.h>
+#include <utility>
 #endif
 
+#include <discord.hpp>
 #include <log.hpp>
 #ifdef ENABLE_MENU
 #include <menus/mainMenu.hpp>
@@ -26,6 +31,9 @@
 #include <inspector.hpp>
 #include <menus/mainMenu.hpp>
 #include <renderer.hpp>
+#ifdef RENDERER_FLATLAND
+#include <flatland_backend.hpp>
+#endif
 #include <runtime.hpp>
 #include <unzip.hpp>
 
@@ -48,6 +56,7 @@
 #endif
 
 static void exitApp() {
+    Discord::shutdown();
 #ifdef ENABLE_AUDIO
     SoundPlayer::deinit();
 #endif
@@ -62,6 +71,10 @@ static bool initApp() {
 bool activateMainMenu() {
 #ifdef ENABLE_MENU
     Unzip::filePath = "";
+#ifdef SE_FILE_DROP
+    OS::pendingOpenFile.clear();
+#endif
+    Discord::setInMenu();
 #ifdef __XBOX__
     // The console launcher should present installed games on boot and after exit.
     // Reset any per-project mappings before navigating the browser again.
@@ -76,6 +89,14 @@ bool activateMainMenu() {
 
     while (Render::appShouldRun()) {
         MenuManager::render();
+
+#ifdef SE_FILE_DROP
+        if (!OS::pendingOpenFile.empty() && MenuManager::isProjectLoaded == 0) {
+            Unzip::filePath = std::move(OS::pendingOpenFile);
+            OS::pendingOpenFile.clear();
+            MenuManager::loadProject();
+        }
+#endif
 
         if (MenuManager::isProjectLoaded != 0) {
             if (MenuManager::isProjectLoaded == -1) return false;
@@ -138,7 +159,7 @@ extern "C" int main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
-#if defined(USE_LIBDLGMOD) && ((defined(__linux__) && !defined(__ANDROID__) && !defined(WEBOS) && !defined(LIBRETRO)) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || (defined(__sun) && defined(__SVR4)))
+#if defined(USE_LIBDLGMOD) && ((defined(__linux__) && !defined(__ANDROID__) && !defined(WEBOS) && !defined(__UBUNTUTOUCH__) && !defined(LIBRETRO)) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || (defined(__sun) && defined(__SVR4)))
     in_path = false;
     bool is_qt = false;
     const char *path = std::getenv("PATH");
@@ -235,6 +256,8 @@ int main(int argc, char **argv) {
 #endif
 
     bool enableInspector = false;
+    std::string replayFile, replayId, recordFile;
+    double replayBudget = 0;
     std::string unpackToDest;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -242,6 +265,14 @@ int main(int argc, char **argv) {
             enableInspector = true;
         } else if (arg == "--unpack-to" && i + 1 < argc) {
             unpackToDest = argv[++i];
+        } else if (arg == "--replay" && i + 1 < argc) {
+            replayFile = argv[++i];
+        } else if (arg == "--replay-id" && i + 1 < argc) {
+            replayId = argv[++i];
+        } else if (arg == "--replay-budget" && i + 1 < argc) {
+            replayBudget = std::atof(argv[++i]);
+        } else if (arg == "--record" && i + 1 < argc) {
+            recordFile = argv[++i];
         } else if (arg == "--glcore") {
             Render::currentRenderer = Renderers::OpenGLCore;
         } else if (arg == "--opengl") {
@@ -252,16 +283,24 @@ int main(int argc, char **argv) {
             Render::currentRenderer = Renderers::GDI;
         } else if (arg == "--headless") {
             Render::currentRenderer = Renderers::Headless;
-        } else if (arg == "--sdl1") {
+        }
+#ifdef RENDERER_FLATLAND
+        else if (arg == "--flatland") {
+            Render::currentRenderer = Renderers::Flatland;
+        } else if (arg == "--flatland-port" && i + 1 < argc) {
+            FlatlandBackend::port = static_cast<uint16_t>(std::atoi(argv[++i]));
+            Render::currentRenderer = Renderers::Flatland;
+        }
+#endif
+        else if (arg == "--sdl1") {
             Render::currentRenderer = Renderers::SDL1;
         } else if (arg == "--sdl2") {
             Render::currentRenderer = Renderers::SDL2;
         } else if (arg == "--sdl3") {
             Render::currentRenderer = Renderers::SDL3;
-        } else if (arg == "--xbox") {
+        } else if (arg == "--xbox" || arg == "--nv2a") {
+            // Keep the former command-line name as a compatibility alias.
             Render::currentRenderer = Renderers::Xbox;
-        } else if (arg == "--nv2a") {
-            Render::currentRenderer = Renderers::NV2A;
         }
         // these will never ever be used but like consistency i guess
         else if (arg == "--c2d") {
@@ -281,6 +320,9 @@ int main(int argc, char **argv) {
     }
 
     srand(time(NULL));
+    Replay::configure(replayFile, replayId, replayBudget, recordFile);
+
+    Discord::init();
 
 #ifdef ENABLE_INSPECTOR
     if (enableInspector) Inspector::init();
@@ -337,6 +379,16 @@ int main(int argc, char **argv) {
     }
 #endif
 
+#ifdef SE_FILE_DROP
+    if (Unzip::filePath.empty()) {
+        Render::appShouldRun();
+        if (!OS::pendingOpenFile.empty()) {
+            Unzip::filePath = std::move(OS::pendingOpenFile);
+            OS::pendingOpenFile.clear();
+        }
+    }
+#endif
+
     if (!Unzip::load()) {
         if (Unzip::projectOpened == -3) {
 #ifdef __EMSCRIPTEN__
@@ -366,6 +418,11 @@ int main(int argc, char **argv) {
             exitApp();
             return 0;
         }
+    }
+
+    if (!Replay::begin()) {
+        exitApp();
+        return 1;
     }
 
 #ifdef __EMSCRIPTEN__

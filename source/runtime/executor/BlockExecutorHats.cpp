@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <audio.hpp>
 #include <input.hpp>
+#include <touch_controls.hpp>
 #include <renderer.hpp>
 #include <runtime.hpp>
 #include <string>
@@ -15,6 +16,8 @@ void BlockExecutor::executeKeyHats() {
     static const std::string keyOpcode = "event_whenkeypressed";
     static const std::string makeyKeyOpcode = "makeymakey_whenMakeyKeyPressed";
     static const std::string makeyCodeOpcode = "makeymakey_whenCodePressed";
+    TouchControls::update();
+
 #if defined(__XBOX__) && defined(ENABLE_MENU)
     const bool paused = Scratch::pauseMenu != nullptr;
 #else

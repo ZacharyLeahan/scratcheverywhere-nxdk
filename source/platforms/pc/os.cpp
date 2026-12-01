@@ -27,6 +27,9 @@ namespace OS {
 bool toExit = false;
 bool loadedSettings = false;
 std::string *customProjectsPath = nullptr;
+#ifdef SE_FILE_DROP
+std::string pendingOpenFile;
+#endif
 } // namespace OS
 
 bool OS::init() {
@@ -37,7 +40,11 @@ void OS::deinit() {
 }
 
 std::string OS::getPlatform() {
+#if defined(__UBUNTUTOUCH__)
+    return "Ubuntu Touch device";
+#else
     return "PC";
+#endif
 }
 
 bool OS::isEnhancedPlatform() {
@@ -73,6 +80,10 @@ std::string OS::getConfigFolderLocation() {
     if (find_directory(B_USER_SETTINGS_DIRECTORY, &bpath) == B_OK) {
         path = (std::filesystem::path(bpath.Path()) / "scratch-everywhere" / "").string();
     }
+#elif defined(__UBUNTUTOUCH__)
+    path = "/home/phablet/.config/scratch-everywhere/";
+    std::error_code ec;
+    std::filesystem::create_directories(path, ec);
 #elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || (defined(__sun) && defined(__SVR4))
     const char *xdgHome = std::getenv("XDG_CONFIG_HOME");
     if (xdgHome && xdgHome[0] != '\0') {
@@ -83,7 +94,11 @@ std::string OS::getConfigFolderLocation() {
             struct passwd *pw = getpwuid(getuid());
             if (pw) home = pw->pw_dir;
         }
-        if (home) path = (std::filesystem::path(home) / ".config" / "scratch-everywhere" / "").string();
+        if (home) {
+            path = (std::filesystem::path(home) / ".config" / "scratch-everywhere" / "").string();
+            std::error_code ec;
+            std::filesystem::create_directories(path, ec);
+        }
     }
 #endif
     return path;
@@ -93,8 +108,11 @@ std::string OS::getScratchFolderLocation() {
     const std::string custom = getCustomScratchFolderLocation();
     if (!custom.empty()) return custom;
 
-    const char *basepath = __getbasepath();
-    std::string cpp_basepath = basepath ? basepath : "";
+    static const std::string cachedBasepath = [] {
+        const char *basepath = __getbasepath();
+        return std::string(basepath ? basepath : "");
+    }();
+    std::string cpp_basepath = cachedBasepath;
 #if defined(_WIN32) || defined(_WIN64)
     const std::string portablePath = cpp_basepath + "scratch-everywhere\\";
     std::error_code ec;
@@ -109,6 +127,11 @@ std::string OS::getScratchFolderLocation() {
     }
     CoTaskMemFree(documentsPath);
     return portablePath;
+#elif defined(__UBUNTUTOUCH__)
+    const std::string path = "/home/phablet/.local/share/scratch-everywhere/";
+    std::error_code ec;
+    std::filesystem::create_directories(path, ec);
+    return path;
 #elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || (defined(__sun) && defined(__SVR4))
     const char *path = std::getenv("PATH");
     if (path && path[0] != '\0') {
@@ -140,6 +163,21 @@ std::string OS::getScratchFolderLocation() {
             return cpp_basepath + "/scratch-everywhere/";
         }
     }
+#elif defined(__APPLE__)
+    if (cpp_basepath.find(".app/Contents/MacOS") != std::string::npos) {
+        const char *home = std::getenv("HOME");
+        if (!home) {
+            struct passwd *pw = getpwuid(getuid());
+            if (pw) home = pw->pw_dir;
+        }
+        if (home) {
+            const std::filesystem::path folder = std::filesystem::path(home) / "Documents" / "scratch-everywhere";
+            std::error_code ec;
+            std::filesystem::create_directories(folder, ec);
+            return (folder / "").string();
+        }
+    }
+    return cpp_basepath + "scratch-everywhere/";
 #else
     return cpp_basepath + "scratch-everywhere/";
 #endif

@@ -2,6 +2,7 @@
 #include "blockExecutor.hpp"
 #include "bytecode_executor.hpp"
 #include "parser/parser.hpp"
+#include "replay.hpp"
 #include "runtime.hpp"
 #include "translation.hpp"
 #include "unzip.hpp"
@@ -14,6 +15,7 @@
 #include <os.hpp>
 #include <renderer.hpp>
 #include <speech_manager.hpp>
+#include <touch_controls.hpp>
 #include <utility>
 
 #ifdef ENABLE_MENU
@@ -32,7 +34,7 @@
 void Scratch::initializeScratchProject() {
     Parser::loadUsernameFromSettings();
 #ifdef ENABLE_CLOUDVARS
-    if (cloudProject) Parser::initMist();
+    if (cloudProject) Parser::initCloud();
 #endif
     Scratch::nextProject = false;
 
@@ -54,7 +56,9 @@ void Scratch::initializeScratchProject() {
 
     Render::setRenderScale();
 
-    Scratch::greenFlagClicked();
+    TouchControls::init();
+
+    if (!Replay::replaying()) Scratch::greenFlagClicked();
 
     if (debugVars) fpsTimer.start();
 }
@@ -84,6 +88,7 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
 #endif
         return std::make_pair(false, false);
     }
+    if (Replay::replaying()) return Replay::stepFrame();
 #ifdef ENABLE_MENU
     if (pauseMenu != nullptr) {
         MenuManager::render();
@@ -117,6 +122,10 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
 
     if (!forceRedraw || checkFPS) {
         forceRedraw = false;
+
+#ifdef ENABLE_CLOUDVARS
+        Parser::updateCloud();
+#endif
 
         float currentFPS;
         if (debugVars) {
@@ -169,11 +178,13 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
         profileInput = profilePhase.getTimeMsDouble();
         profilePhase.start();
 #endif
+        Replay::recordFrameInputs();
         static const bool diagStall = std::getenv("SE_DIAG_STALL") != nullptr;
         Timer diagTimer(false);
         if (diagStall) diagTimer.start();
         BlockExecutor::runThreads();
         BytecodeExecutor::runThreads();
+        Replay::recordPass();
         if (checkFPS && !forcedStep && Scratch::FPS > 0) {
             const double workMs = 0.75 * 1000.0 / Scratch::FPS;
             Timer work(false);
@@ -182,8 +193,10 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
                 forceRedraw = false;
                 BlockExecutor::runThreads();
                 BytecodeExecutor::runThreads();
+                Replay::recordPass();
             }
         }
+        Replay::recordFrameEnd();
         if (diagStall) {
             static double average = 0, atOnset = 0;
             static int lightStreak = 0, cooldown = 0;
@@ -259,7 +272,7 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
         }
 #if defined(ENABLE_MENU) && !defined(__XBOX__)
         const bool browserProject = projectType == ProjectType::UNEMBEDDED || (projectType == ProjectType::UNZIPPED && Unzip::UnpackedInSD);
-        const bool pauseRequested = browserProject && Input::keyHeldDuration["1"] > 90 * (FPS / 30.0f);
+        const bool pauseRequested = (browserProject && Input::keyHeldDuration["1"] > 90 * (FPS / 30.0f)) || TouchControls::consumePauseRequest();
         if (pauseRequested) {
             pauseMenu = new PauseMenu();
             MenuManager::changeMenu(pauseMenu);

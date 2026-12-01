@@ -6,6 +6,7 @@
 #include "translation.hpp"
 #include "unpackMenu.hpp"
 #include <log.hpp>
+#include <touch_controls.hpp>
 
 ProjectSettings::ProjectSettings(std::string projPath, bool existUnpacked) {
     Log::log(existUnpacked ? "Project exists Unpacked" : "Project does not exist Unpacked");
@@ -102,53 +103,89 @@ std::string runtimeText(RuntimeMode mode) {
     return TranslationManager::getTranslation("ui.settings.runtime") + ": " + runtimeModeName(mode);
 }
 
+const char *touchControlsModeKey(TouchControls::Mode mode) {
+    switch (mode) {
+    case TouchControls::Mode::On:
+        return "ui.settings.on";
+    case TouchControls::Mode::Off:
+        return "ui.settings.off";
+    case TouchControls::Mode::Auto:
+        break;
+    }
+    return "ui.settings.auto";
+}
+
+std::string touchControlsText(TouchControls::Mode mode) {
+    return TranslationManager::getTranslation("ui.settings.onScreenControls") + ": " +
+           TranslationManager::getTranslation(touchControlsModeKey(mode));
+}
+
+TouchControls::Mode nextTouchControlsMode(TouchControls::Mode mode) {
+    switch (mode) {
+    case TouchControls::Mode::Auto:
+        return TouchControls::Mode::On;
+    case TouchControls::Mode::On:
+        return TouchControls::Mode::Off;
+    case TouchControls::Mode::Off:
+        break;
+    }
+    return TouchControls::Mode::Auto;
+}
+
 } // namespace
 
 void ProjectSettings::init() {
     // initialize
 
-    changeControlsButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.controls"), "gfx/menu/projectBox.svg", 200, 40, "gfx/menu/Ubuntu-Bold");
-    changeControlsButton->text->setColor(Math::color(0, 0, 0, 255));
+    changeControlsButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.controls"), "gfx/menu/submenuButton.svg", 200, 40, "gfx/menu/Ubuntu-Bold");
+    changeControlsButton->text->setColor(Math::color(255, 255, 255, 255));
     if (canUnpacked) {
-        UnpackProjectButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.unpack"), "gfx/menu/projectBox.svg", 200, 80, "gfx/menu/Ubuntu-Bold");
-        UnpackProjectButton->text->setColor(Math::color(0, 0, 0, 255));
+        UnpackProjectButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.unpack"), "gfx/menu/submenuButton.svg", 200, 80, "gfx/menu/Ubuntu-Bold");
+        UnpackProjectButton->text->setColor(Math::color(255, 255, 255, 255));
     } else {
-        UnpackProjectButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.deleteUnpacked"), "gfx/menu/projectBox.svg", 200, 80, "gfx/menu/Ubuntu-Bold");
+        UnpackProjectButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.deleteUnpacked"), "gfx/menu/submenuButton.svg", 200, 80, "gfx/menu/Ubuntu-Bold");
         UnpackProjectButton->text->setColor(Math::color(255, 0, 0, 255));
         UnpackProjectButton->text->setScale(0.75);
     }
 #if defined(__3DS__) || defined(__NDS__)
-    bottomScreenButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.bottom"), "gfx/menu/projectBox.svg", 200, 120, "gfx/menu/Ubuntu-Bold");
-    bottomScreenButton->text->setColor(Math::color(0, 0, 0, 255));
+    bottomScreenButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.bottom"), "gfx/menu/submenuButton.svg", 200, 120, "gfx/menu/Ubuntu-Bold");
+    bottomScreenButton->text->setColor(Math::color(255, 255, 255, 255));
     bottomScreenButton->text->setScale(0.5);
 #endif
-    penModeButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.penMode"), "gfx/menu/projectBox.svg", 200, 160, "gfx/menu/Ubuntu-Bold");
-    penModeButton->text->setColor(Math::color(0, 0, 0, 255));
+    penModeButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.penMode"), "gfx/menu/submenuButton.svg", 200, 160, "gfx/menu/Ubuntu-Bold");
+    penModeButton->text->setColor(Math::color(255, 255, 255, 255));
     penModeButton->text->setScale(0.5);
 
-    collisionButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.collisionMode"), "gfx/menu/projectBox.svg", 200, 200, "gfx/menu/Ubuntu-Bold");
-    collisionButton->text->setColor(Math::color(0, 0, 0, 255));
+    collisionButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.collisionMode"), "gfx/menu/submenuButton.svg", 200, 200, "gfx/menu/Ubuntu-Bold");
+    collisionButton->text->setColor(Math::color(255, 255, 255, 255));
     collisionButton->text->setScale(0.5);
     collisionButton->shouldNineslice = true;
 
-    debugVarsButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.fps"), "gfx/menu/projectBox.svg", 200, 240, "gfx/menu/Ubuntu-Bold");
-    debugVarsButton->text->setColor(Math::color(0, 0, 0, 255));
+    debugVarsButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.fps"), "gfx/menu/submenuButton.svg", 200, 240, "gfx/menu/Ubuntu-Bold");
+    debugVarsButton->text->setColor(Math::color(255, 255, 255, 255));
     debugVarsButton->text->setScale(0.5);
 
-    ramButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.keepProjectInRam"), "gfx/menu/projectBox.svg", 200, 280, "gfx/menu/Ubuntu-Bold");
-    ramButton->text->setColor(Math::color(0, 0, 0, 255));
+    ramButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.keepProjectInRam"), "gfx/menu/submenuButton.svg", 200, 280, "gfx/menu/Ubuntu-Bold");
+    ramButton->text->setColor(Math::color(255, 255, 255, 255));
     ramButton->text->setScale(0.5);
     ramButton->shouldNineslice = true;
 
-    refreshLimitButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.warp"), "gfx/menu/projectBox.svg", 200, 320, "gfx/menu/Ubuntu-Bold");
-    refreshLimitButton->text->setColor(Math::color(0, 0, 0, 255));
+    refreshLimitButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.warp"), "gfx/menu/submenuButton.svg", 200, 320, "gfx/menu/Ubuntu-Bold");
+    refreshLimitButton->text->setColor(Math::color(255, 255, 255, 255));
     refreshLimitButton->text->setScale(0.5);
     refreshLimitButton->shouldNineslice = true;
 
-    runtimeButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.runtime"), "gfx/menu/projectBox.svg", 200, 360, "gfx/menu/Ubuntu-Bold");
-    runtimeButton->text->setColor(Math::color(0, 0, 0, 255));
+    runtimeButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.runtime"), "gfx/menu/submenuButton.svg", 200, 360, "gfx/menu/Ubuntu-Bold");
+    runtimeButton->text->setColor(Math::color(255, 255, 255, 255));
     runtimeButton->text->setScale(0.5);
     runtimeButton->shouldNineslice = true;
+
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    touchControlsButton = new ButtonObject(TranslationManager::getTranslation("ui.settings.onScreenControls"), "gfx/menu/submenuButton.svg", 200, 400, "gfx/menu/Ubuntu-Bold");
+    touchControlsButton->text->setColor(Math::color(255, 255, 255, 255));
+    touchControlsButton->text->setScale(0.5);
+    touchControlsButton->shouldNineslice = true;
+#endif
 
     settingsControl = new ControlObject();
     backButton = new ButtonObject("", "gfx/menu/buttonBack.svg", 375, 20, "gfx/menu/Ubuntu-Bold");
@@ -187,6 +224,13 @@ void ProjectSettings::init() {
     runtimeButton->buttonDown = changeControlsButton;
     runtimeButton->buttonUp = refreshLimitButton;
 
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    runtimeButton->buttonDown = touchControlsButton;
+    touchControlsButton->buttonUp = runtimeButton;
+    touchControlsButton->buttonDown = changeControlsButton;
+    changeControlsButton->buttonUp = touchControlsButton;
+#endif
+
     // add buttons to control
     settingsControl->buttonObjects.push_back(changeControlsButton);
     settingsControl->buttonObjects.push_back(UnpackProjectButton);
@@ -199,6 +243,9 @@ void ProjectSettings::init() {
     settingsControl->buttonObjects.push_back(ramButton);
     settingsControl->buttonObjects.push_back(refreshLimitButton);
     settingsControl->buttonObjects.push_back(runtimeButton);
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    settingsControl->buttonObjects.push_back(touchControlsButton);
+#endif
 
     settingsControl->enableScrolling = true;
     settingsControl->setScrollLimits();
@@ -209,7 +256,7 @@ void ProjectSettings::init() {
         bottomScreenButton->text->setText(createSettingsText("ui.settings.bottom", !settings.is_null() && !settings["settings"].is_null() && !settings["settings"]["bottomScreen"].is_null() && settings["settings"]["bottomScreen"].get<bool>()));
     }
 
-    if (Render::currentRenderer == Renderers::SDL2 || Render::currentRenderer == Renderers::SDL3 || Render::currentRenderer == Renderers::Xbox || Render::currentRenderer == Renderers::NV2A) {
+    if (Render::currentRenderer == Renderers::SDL2 || Render::currentRenderer == Renderers::SDL3 || Render::currentRenderer == Renderers::Xbox) {
         penModeButton->text->setText(createSettingsText("ui.settings.penMode", settings["settings"]["accuratePen"].is_null() || settings["settings"]["accuratePen"].get<bool>(), SettingType::Accuracy));
     } else {
         penModeButton->text->setText(createSettingsText("ui.settings.penMode", !settings["settings"]["accuratePen"].is_null() && settings["settings"]["accuratePen"].get<bool>(), SettingType::Accuracy));
@@ -242,6 +289,12 @@ void ProjectSettings::init() {
     } else refreshLimitButton->text->setText(createSettingsText("ui.settings.warp", true));
 
     runtimeButton->text->setText(runtimeText(runtimeModeOf(settings)));
+
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    const TouchControls::Mode touchControlsMode =
+        TouchControls::modeFromString(settings["settings"].value("onScreenControls", std::string("auto")));
+    touchControlsButton->text->setText(touchControlsText(touchControlsMode));
+#endif
 
     isInitialized = true;
 }
@@ -309,6 +362,16 @@ void ProjectSettings::render() {
         SettingsManager::saveProjectSettings(settings, projectPath);
         runtimeButton->text->setText(runtimeText(mode));
     }
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    if (touchControlsButton->isPressed()) {
+        nlohmann::json settings = SettingsManager::getProjectSettings(projectPath);
+        const TouchControls::Mode mode =
+            nextTouchControlsMode(TouchControls::modeFromString(settings["settings"].value("onScreenControls", std::string("auto"))));
+        settings["settings"]["onScreenControls"] = TouchControls::modeToString(mode);
+        SettingsManager::saveProjectSettings(settings, projectPath);
+        touchControlsButton->text->setText(touchControlsText(mode));
+    }
+#endif
     if (UnpackProjectButton->isPressed({"a"})) {
         cleanup();
         UnpackMenu unpackMenu;
@@ -342,8 +405,8 @@ void ProjectSettings::render() {
         return;
     }
 
-    Render::beginFrame(0, 147, 138, 168);
-    Render::beginFrame(1, 147, 138, 168);
+    Render::beginFrame(0, 66, 44, 66);
+    Render::beginFrame(1, 66, 44, 66);
 
     // changeControlsButton->render();
     // if (canUnpacked) UnpackProjectButton->render();
@@ -402,6 +465,12 @@ void ProjectSettings::cleanup() {
         delete runtimeButton;
         runtimeButton = nullptr;
     }
+#if defined(PLATFORM_HAS_TOUCH) && !defined(PLATFORM_HAS_MOUSE)
+    if (touchControlsButton != nullptr) {
+        delete touchControlsButton;
+        touchControlsButton = nullptr;
+    }
+#endif
     // Render::beginFrame(0, 147, 138, 168);
     // Render::beginFrame(1, 147, 138, 168);
     // Input::getInput();

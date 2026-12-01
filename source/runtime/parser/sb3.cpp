@@ -5,6 +5,7 @@
 #include "types.hpp"
 #include "zip_project_loader.hpp"
 #include <algorithm>
+#include <image.hpp>
 #include <input.hpp>
 #include <limits>
 #include <log.hpp>
@@ -127,6 +128,14 @@ void Parser::loadSpritesSb3(const nlohmann::json &json) {
     int spriteAmount = spritesData.size();
     Scratch::sprites.reserve(spriteAmount);
 
+    Image::clearProjectFonts();
+    if (json.contains("customFonts") && json["customFonts"].is_array()) {
+        for (const auto &font : json["customFonts"]) {
+            if (font.value("system", false) || !font.contains("md5ext") || !font.contains("family")) continue;
+            Image::registerProjectFont(font["family"].get<std::string>(), font["md5ext"].get<std::string>());
+        }
+    }
+
     BytecodeCache::beginLoadSession();
 
     if (Scratch::useBytecode) {
@@ -151,7 +160,10 @@ void Parser::loadSpritesSb3(const nlohmann::json &json) {
         }
         if (target.contains("isStage")) {
             newSprite->isStage = target["isStage"].get<bool>();
-            if (newSprite->isStage) loadAdvancedProjectSettingsSb3(target);
+            if (newSprite->isStage) {
+                Scratch::stageSprite = newSprite;
+                loadAdvancedProjectSettingsSb3(target);
+            }
         }
 
         Parser::log(newSprite->name + " (" + std::string(newSprite->isStage ? "Stage" : "Sprite") + ")");
@@ -516,7 +528,7 @@ void Parser::loadSpritesSb3(const nlohmann::json &json) {
 #ifdef __XBOX__
         Unzip::setLoadingState(TranslationManager::getTranslation("ui.loading.sprites"));
 #else
-        Unzip::loadingState = TranslationManager::getTranslation("ui.loading.sprites");
+        Unzip::setLoadingState(TranslationManager::getTranslation("ui.loading.sprites"));
 #endif
 
         Input::applyControls(Unzip::filePath + ".json");
@@ -626,7 +638,7 @@ void Parser::loadAdvancedProjectSettingsSb3(const nlohmann::json &json) {
     if (!accuratePen.is_null()) {
         Scratch::accuratePen = accuratePen.get<bool>();
     } else {
-        if (Render::currentRenderer == Renderers::SDL2 || Render::currentRenderer == Renderers::SDL3 || Render::currentRenderer == Renderers::Xbox || Render::currentRenderer == Renderers::NV2A) Scratch::accuratePen = true;
+        if (Render::currentRenderer == Renderers::SDL2 || Render::currentRenderer == Renderers::SDL3 || Render::currentRenderer == Renderers::Xbox) Scratch::accuratePen = true;
         else Scratch::accuratePen = false;
     }
 
@@ -952,6 +964,7 @@ Block *Parser::loadBlockSb3(Sprite *newSprite, const std::string &id, const nloh
             if (name == "is Scratch Everywhere!?") newBlock->blockFunction = BlockExecutor::getHandlers()["SE_isScratchEverywhere"];
             if (name == "is New 3DS?") newBlock->blockFunction = BlockExecutor::getHandlers()["SE_isNew3DS"];
             if (name == "is DSi?") newBlock->blockFunction = BlockExecutor::getHandlers()["SE_isDSi"];
+            if (name == "is compiled?") newBlock->blockFunction = BlockExecutor::getHandlers()["SE_isCompiled"];
         } else if (newBlock->opcode == "argument_reporter_string_number") {
             std::string name = Scratch::getFieldValue(*newBlock, "VALUE");
             if (name == "Scratch Everywhere! platform") newBlock->blockFunction = BlockExecutor::getHandlers()["SE_platform"];

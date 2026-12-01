@@ -48,9 +48,6 @@ static bool hasSVGExtension(const std::string &path) {
 #if defined(RENDERER_XBOX)
 #include <image_xbox.hpp>
 #endif
-#if defined(RENDERER_NV2A)
-#include <image_nv2a.hpp>
-#endif
 #if defined(RENDERER_SDL3)
 #include <image_sdl3.hpp>
 #endif
@@ -74,6 +71,9 @@ static bool hasSVGExtension(const std::string &path) {
 #endif
 #if defined(RENDERER_HEADLESS)
 #include <image_headless.hpp>
+#endif
+#if defined(RENDERER_FLATLAND)
+#include <image_flatland.hpp>
 #endif
 #if defined(RENDERER_D3D9)
 #include <image_d3d9.hpp>
@@ -106,10 +106,39 @@ bool Image::loadFont(const std::string &family) {
     }
     if (it->second.isLoaded) return true;
 
+    if (it->second.fromProject) {
+        void *fontData = nullptr;
+        size_t fontSize = 0;
+        if (Scratch::projectType == ProjectType::UNZIPPED) {
+            auto buffer = readFileToBuffer(Unzip::UnpackedInSD ? Unzip::filePath + it->second.path : OS::getRomFSLocation() + "project/" + it->second.path, true);
+            if (!buffer.has_value() || buffer->size() < 2) return false;
+            fontSize = buffer->size() - 1;
+            fontData = malloc(fontSize);
+            if (fontData) memcpy(fontData, buffer->data(), fontSize);
+        } else if (Scratch::sb3InRam && Unzip::zipArchive) {
+            void *raw = Unzip::zipArchive->extractToHeap(it->second.path, &fontSize);
+            if (raw && fontSize > 0) {
+                fontData = malloc(fontSize);
+                if (fontData) memcpy(fontData, raw, fontSize);
+            }
+            if (raw) Unzip::zipArchive->freeHeap(raw);
+        } else {
+            fontData = Unzip::getFileInSB3(it->second.path, &fontSize);
+        }
+        if (!fontData || fontSize == 0) {
+            free(fontData);
+            return false;
+        }
+        if (!lunasvg_add_font_face_from_data(family.c_str(), false, false, fontData, fontSize, [](void *p) { free(p); }, fontData)) return false;
+        it->second.isLoaded = true;
+        return true;
+    }
+
     const std::string &path = Render::currentRenderer == Renderers::Headless ? std::string("gfx/ingame/fonts/Grand9KPixel") : it->second.path; // font doesn't matter for headless and Grand9KPixel is smallest on memory
 
 #ifdef USE_BUNDLE
-    auto entry = Bundle::assets().find(OS::getRomFSLocation() + path + ".ttf");
+    const auto assets = Bundle::assets();
+    auto entry = assets.find(OS::getRomFSLocation() + path + ".ttf");
     if (!entry) return false;
     size_t fontSize = 0;
     void *fontData = bundle_load(&entry->raw(), &fontSize);
@@ -122,6 +151,21 @@ bool Image::loadFont(const std::string &family) {
     return true;
 #endif
     return false;
+}
+
+void Image::registerProjectFont(const std::string &family, const std::string &fileName) {
+#ifdef ENABLE_SVG
+    loadedFonts[family] = SVGFont{fileName, false, true};
+#endif
+}
+
+void Image::clearProjectFonts() {
+#ifdef ENABLE_SVG
+    for (auto it = loadedFonts.begin(); it != loadedFonts.end();) {
+        if (it->second.fromProject) it = loadedFonts.erase(it);
+        else ++it;
+    }
+#endif
 }
 
 nonstd::expected<std::shared_ptr<Image>, std::string> createImageFromFile(std::string filePath, bool fromScratchProject, bool bitmapHalfQuality, float scale) {
@@ -150,11 +194,6 @@ nonstd::expected<std::shared_ptr<Image>, std::string> createImageFromFile(std::s
 #if defined(RENDERER_XBOX)
     case Renderers::Xbox:
         rawImg = new Image_Xbox(filePath, fromScratchProject, bitmapHalfQuality, scale);
-        break;
-#endif
-#if defined(RENDERER_NV2A)
-    case Renderers::NV2A:
-        rawImg = new Image_NV2A(filePath, fromScratchProject, bitmapHalfQuality, scale);
         break;
 #endif
 #if defined(RENDERER_SDL3)
@@ -200,6 +239,11 @@ nonstd::expected<std::shared_ptr<Image>, std::string> createImageFromFile(std::s
 #if defined(RENDERER_HEADLESS)
     case Renderers::Headless:
         rawImg = new Image_Headless(filePath, fromScratchProject, bitmapHalfQuality, scale);
+        break;
+#endif
+#if defined(RENDERER_FLATLAND)
+    case Renderers::Flatland:
+        rawImg = new Image_Flatland(filePath, fromScratchProject, bitmapHalfQuality, scale);
         break;
 #endif
     default: {
@@ -252,11 +296,6 @@ nonstd::expected<std::shared_ptr<Image>, std::string> createImageFromZip(std::st
         rawImg = new Image_Xbox(filePath, zip, bitmapHalfQuality, scale);
         break;
 #endif
-#if defined(RENDERER_NV2A)
-    case Renderers::NV2A:
-        rawImg = new Image_NV2A(filePath, zip, bitmapHalfQuality, scale);
-        break;
-#endif
 #if defined(RENDERER_SDL3)
     case Renderers::SDL3:
         rawImg = new Image_SDL3(filePath, zip, bitmapHalfQuality, scale);
@@ -300,6 +339,11 @@ nonstd::expected<std::shared_ptr<Image>, std::string> createImageFromZip(std::st
 #if defined(RENDERER_HEADLESS)
     case Renderers::Headless:
         rawImg = new Image_Headless(filePath, zip, bitmapHalfQuality, scale);
+        break;
+#endif
+#if defined(RENDERER_FLATLAND)
+    case Renderers::Flatland:
+        rawImg = new Image_Flatland(filePath, zip, bitmapHalfQuality, scale);
         break;
 #endif
     default: {
@@ -730,7 +774,7 @@ nonstd::expected<unsigned char *, std::string> Image::loadRasterFromMemory(const
     }
     imgData.pitch = width * 4;
 
-#ifdef __OGC__ // may break getPixels()
+#if defined(__OGC__) || defined(__UBUNTUTOUCH__) && !defined(__UT1604__) // may break getPixels()
     stbi__vertical_flip(pixels, width, height, 4);
 #endif
 

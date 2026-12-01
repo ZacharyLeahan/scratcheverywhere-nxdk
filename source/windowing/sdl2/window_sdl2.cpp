@@ -13,6 +13,7 @@
 #include <input.hpp>
 #include <log.hpp>
 #include <math.hpp>
+#include <os.hpp>
 #include <renderer.hpp>
 #ifdef RENDERER_SDL2
 #include <renderers/sdl2/renderer_sdl2.hpp>
@@ -31,6 +32,8 @@ WindowSDL2::WindowSDL2(int width, int height, const std::string &title) {
     Input::setGlobalInputDevice(new InputDevice_SDL2);
 #if defined(VITA)
     SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
+#elif defined(__UT1604__)
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "mir");
 #endif
 
     uint32_t sdlFlags = 0;
@@ -120,7 +123,7 @@ WindowSDL2::WindowSDL2(int width, int height, const std::string &title) {
         resize(dw, dh);
     } else {
         int dw, dh;
-#if defined(WEBOS)
+#if defined(WEBOS) || defined(__UBUNTUTOUCH__)
         SDL_GetWindowSize(window, &dw, &dh);
 #else
         SDL_GetWindowSizeInPixels(window, &dw, &dh);
@@ -167,13 +170,21 @@ void WindowSDL2::pollEvents() {
             OS::toExit = true;
             shouldCloseFlag = true;
             break;
+#ifdef SE_FILE_DROP
+        case SDL_DROPFILE:
+            if (event.drop.file) {
+                if (OS::pendingOpenFile.empty()) OS::pendingOpenFile = event.drop.file;
+                SDL_free(event.drop.file);
+            }
+            break;
+#endif
         case SDL_WINDOWEVENT:
             if (event.window.event == SDL_WINDOWEVENT_RESIZED) {
                 int w, h;
                 if (Render::currentRenderer == Renderers::OpenGL || Render::currentRenderer == Renderers::OpenGLCore)
                     SDL_GL_GetDrawableSize(window, &w, &h);
                 else {
-#if defined(WEBOS)
+#if defined(WEBOS) || defined(__UBUNTUTOUCH__)
                     SDL_GetWindowSize(window, &w, &h);
 #else
                     SDL_GetWindowSizeInPixels(window, &w, &h);
@@ -219,7 +230,7 @@ void WindowSDL2::pollEvents() {
 }
 
 void WindowSDL2::calculatePixelDensity() {
-#ifndef WEBOS
+#if !defined(WEBOS) && !defined(__UBUNTUTOUCH__)
     int logicalW, logicalH, pixelW, pixelH;
 
     SDL_GetWindowSize(window, &logicalW, &logicalH);

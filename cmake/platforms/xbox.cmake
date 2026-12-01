@@ -1,8 +1,17 @@
 set(SE_DEFAULT_OUTPUT_NAME "scratch-xbox")
 
 # Apparently setting these flags like this makes both xemu and real hardware work...
-set(SE_RENDERER_VALID_OPTIONS "xbox" "nv2a")
-set(SE_WINDOWING_VALID_OPTIONS "sdl3" "nv2a")
+# Only the direct hardware backend is supported. Migrate existing build caches.
+if(SE_RENDERER STREQUAL "nv2a")
+    message(STATUS "Renaming cached Xbox renderer nv2a -> xbox")
+    set(SE_RENDERER "xbox" CACHE STRING "Select the desired renderer backend." FORCE)
+endif()
+if(SE_WINDOWING STREQUAL "nv2a" OR SE_WINDOWING STREQUAL "sdl3")
+    message(STATUS "Migrating cached Xbox windowing backend -> xbox")
+    set(SE_WINDOWING "xbox" CACHE STRING "Select the desired windowing backend." FORCE)
+endif()
+set(SE_RENDERER_VALID_OPTIONS "xbox")
+set(SE_WINDOWING_VALID_OPTIONS "xbox")
 set(SE_AUDIO_ENGINE_VALID_OPTIONS "sdl3" "xbox")
 set(SE_AUDIO_ENGINE_DEFAULT "xbox")
 
@@ -14,8 +23,10 @@ set(SE_DECTALK_DEFAULT ON)
 set(SE_CACHING_DEFAULT ON)
 set(SE_BUNDLE_DEFAULT ON) # DO NOT TOUCH; Xbox relies on using bundle entirely.
 set(SE_ALLOW_BUNDLE ON)
-set(SE_ALLOW_CLOUDVARS OFF) # TODO: Revisit cloud vars once Mist++ is integrated into SE!
+set(SE_ALLOW_CLOUDVARS ON)
 set(SE_ALLOW_DOWNLOAD ON)
+set(SE_TLS_BACKEND_VALID_OPTIONS "mbedtls")
+set(SE_TLS_BACKEND_PRIORITY "mbedtls")
 
 set(SE_HAS_TOUCH FALSE)
 set(SE_HAS_MOUSE FALSE)
@@ -34,7 +45,7 @@ set(SE_PLATFORM "xbox")
 
 # Debugging flags
 option(SE_XBOX_NV2A_FRAME_CAPTURE "Capture 600 runtime frames in memory with routine Xbox logging suppressed" OFF)
-option(SE_XBOX_LOG_TO_DISK "Append Xbox log messages to E:/ScratchEverywhere/debug.txt" ON)
+option(SE_XBOX_LOG_TO_DISK "Append Xbox log messages to E:/ScratchEverywhere/debug.txt" OFF)
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/log.cpp"
     APPEND PROPERTY COMPILE_DEFINITIONS "SE_XBOX_LOG_TO_DISK=$<BOOL:${SE_XBOX_LOG_TO_DISK}>")
 option(SE_NV2A_PROFILE "Enable NV2A profiling" OFF)
@@ -124,18 +135,18 @@ if(SE_XBOX_TRACE_MENU_INPUT)
         "${CMAKE_CURRENT_SOURCE_DIR}/source/menus/projectMenu.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/menus/pauseMenu.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/sdl3/input_sdl3.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/nv2a/input_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/xbox/input_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_TRACE_MENU_INPUT)
 endif()
 
 if(SE_XBOX_TRACE_RENDERER)
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/sdl3/window_sdl3.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/nv2a/window_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/xbox/window_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_TRACE_RENDERER)
 endif()
 
@@ -151,19 +162,19 @@ endif()
 if(SE_XBOX_NV2A_TEST_SUITE)
     # Only these two sources see test interfaces. No runtime feature is enabled.
     set_property(SOURCE
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_NV2A_TEST_SUITE SE_XBOX_TRACE_RENDERER)
     set_property(SOURCE
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/tests/nv2a/xbox")
 endif()
 
 if(SE_XBOX_NV2A_HYBRID_HUE)
     set_property(SOURCE
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_NV2A_HYBRID_HUE)
 endif()
 
@@ -173,8 +184,8 @@ if(SE_XBOX_NV2A_FRAME_CAPTURE)
     endif()
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/source/log.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_NV2A_FRAME_CAPTURE)
 endif()
 
@@ -186,16 +197,16 @@ endif()
 
 if(SE_XBOX_NV2A_HARDWARE_COLOR_ADJUSTMENTS)
     set_property(SOURCE
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_NV2A_HARDWARE_COLOR_ADJUSTMENTS
     )
 endif()
 
 if(SE_NV2A_PROFILE)
     set_property(SOURCE
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/image_nv2a.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_NV2A_PROFILE
     )
 endif()
@@ -207,21 +218,10 @@ include_directories(
     ${NXDK_DIR}/lib/net/nvnetdrv
 )
 
-# HACK: Force CMake's internal system probes to see the NXDK network stack
-# This should help libcurl detect sockets, recv, send, and struct sizes
-list(APPEND CMAKE_REQUIRED_INCLUDES
-    ${NXDK_DIR}/lib/net/lwip/src/include
-    ${NXDK_DIR}/lib/net/lwip/src/include/posix
-    ${NXDK_DIR}/lib/net/nforceif/include
-    ${NXDK_DIR}/lib/net/nvnetdrv
-)
+set(HAVE_ARPA_INET_H 1 CACHE INTERNAL "Forced for NXDK")
+set(HAVE_NETINET_IN_H 1 CACHE INTERNAL "Forced for NXDK")
 
-set(CMAKE_REQUIRED_FLAGS "-D__XBOX__ -DUSE_LWIPSOCK")
-
-# HACK: A few manual overrides
-set(CURL_SIZEOF_CURL_SOCKET_T 4 CACHE INTERNAL "Forced size for NXDK")
-set(CURL_SIZEOF_CURL_OFF_T 8 CACHE INTERNAL "Forced size for NXDK")
-set(HAVE_POSIX_STRERROR_R 1 CACHE INTERNAL "Forced for NXDK")
+add_compile_options(-Wno-error -Wno-pedantic)
 
 add_compile_options(
     $<$<COMPILE_LANGUAGE:CXX>:-include>
@@ -292,41 +292,6 @@ list(REMOVE_ITEM SE_BASIC_OPTIMIZE_SOURCES ${SE_MAX_OPTIMIZE_SOURCES} ${SE_OPTIM
 set_source_files_properties(${SE_MAX_OPTIMIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
 set_source_files_properties(${SE_OPTIMIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(${SE_BASIC_OPTIMIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
-
-# HACK: Force CMake to skip failing network checks for libcurl on Xbox
-set(HAVE_SYS_SOCKET_H 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SOCKET 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_RECV 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SEND 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SELECT 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_GETADDRINFO 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_FREEADDRINFO 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_STRUCT_SOCKADDR_STORAGE 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_GETPEERNAME 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_GETSOCKNAME 1 CACHE INTERNAL "Forced for NXDK")
-
-# HACK: Force type size checks to bypass CMake's failing test compilations
-set(HAVE_SIZEOF_SSIZE_T 1 CACHE INTERNAL "Forced for NXDK")
-set(SIZEOF_SSIZE_T 4 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SIZEOF_TIME_T 1 CACHE INTERNAL "Forced for NXDK")
-set(SIZEOF_TIME_T 4 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SIZEOF_SUSECONDS_T 0 CACHE INTERNAL "Forced for NXDK")
-unset(SIZEOF_SUSECONDS_T CACHE)
-set(HAVE_SIZEOF_OFF_T 1 CACHE INTERNAL "Forced for NXDK")
-set(SIZEOF_OFF_T 4 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SIZEOF_SA_FAMILY_T 1 CACHE INTERNAL "Forced for NXDK")
-set(SIZEOF_SA_FAMILY_T 2 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_SIZEOF_STRUCT_SOCKADDR_STORAGE 1 CACHE INTERNAL "Forced for NXDK")
-set(SIZEOF_STRUCT_SOCKADDR_STORAGE 128 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_CURL_SIZEOF_CURL_SOCKET_T 1 CACHE INTERNAL "Forced for NXDK")
-set(CURL_SIZEOF_CURL_SOCKET_T 4 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_CURL_SIZEOF_CURL_OFF_T 1 CACHE INTERNAL "Forced for NXDK")
-set(CURL_SIZEOF_CURL_OFF_T 8 CACHE INTERNAL "Forced for NXDK")
-
-# FIXME: Force mistpp to resolve via source on Xbox and apply the compatibility patch;
-# remove when mistpp gets updated to support this target without patches
-#set(CL_mistpp_STAGES source)
-#set(CL_mistpp_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/mistpp.patch")
 
 macro(package_platform)
     if(SE_XBOX_DEBUG_SYMBOLS)
@@ -402,7 +367,6 @@ endmacro()
 option(SE_XBOX_PROFILE_FRAMES "Log aggregated frame timing every 120 rendered frames" OFF)
 if(SE_XBOX_PROFILE_FRAMES)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/runtime_loop.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/bytecode_executor.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/executor/BlockExecutorThreads.cpp"
@@ -416,7 +380,6 @@ if(SE_XBOX_PROFILE_THREADS)
     endif()
     # Keep conditional inline profiler definitions identical in every caller.
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/nv2a/renderer_nv2a.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/runtime_loop.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/bytecode_executor.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/executor/BlockExecutorThreads.cpp"

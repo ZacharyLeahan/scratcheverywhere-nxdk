@@ -1,5 +1,5 @@
-#include <cstdio>
 #include "bytecode_executor.hpp"
+#include <cstdio>
 #ifdef SE_JIT
 #include "bytecode_jit.hpp"
 #endif
@@ -132,7 +132,18 @@ static uint64_t fastRandomNext() {
     return randState0 + randState1;
 }
 
-static double fastRandomDouble() {
+void fastRandomSeed(uint64_t seed) {
+    auto mix = [&seed]() {
+        uint64_t z = (seed += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    };
+    randState0 = mix() | 1;
+    randState1 = mix() | 2;
+}
+
+double fastRandomDouble() {
     return static_cast<double>(fastRandomNext() >> 11) * (1.0 / 9007199254740992.0);
 }
 
@@ -1510,7 +1521,10 @@ void BytecodeExecutor::runThread(BytecodeThread &thread) {
                 thread.numberStack.pop_back();
 
                 std::string result;
-                if (indexD >= 0 && indexD < static_cast<double>(strValue.utf16Length())) result = strValue.utf16CharAt(static_cast<size_t>(indexD));
+                if (indexD >= 0 && indexD < static_cast<double>(strValue.utf16Length())) {
+                    const Value charValue = strValue.utf16CharAtValue(static_cast<size_t>(indexD));
+                    if (charValue.isString()) result = charValue.get<std::string>();
+                }
                 thread.stringStack.push_back(std::move(result));
                 thread.pc++;
                 SE_NEXT();
@@ -1534,12 +1548,14 @@ void BytecodeExecutor::runThread(BytecodeThread &thread) {
                 if (var != nullptr) {
                     if (const auto *str = std::get_if<std::shared_ptr<const std::string>>(&var->value)) {
                         if (indexD >= 0 && indexD < static_cast<double>(Math::utf16Length(*str))) {
-                            result = Math::utf16CharAt(*str, static_cast<size_t>(indexD));
+                            const Value charValue = Value(*str).utf16CharAtValue(static_cast<size_t>(indexD));
+                            if (charValue.isString()) result = charValue.get<std::string>();
                         }
                     } else {
                         const Value strValue = BlockExecutor::getVariableValueAs<Value>(var);
                         if (indexD >= 0 && indexD < static_cast<double>(strValue.utf16Length())) {
-                            result = strValue.utf16CharAt(static_cast<size_t>(indexD));
+                            const Value charValue = strValue.utf16CharAtValue(static_cast<size_t>(indexD));
+                            if (charValue.isString()) result = charValue.get<std::string>();
                         }
                     }
                 }
