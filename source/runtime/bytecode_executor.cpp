@@ -1856,7 +1856,7 @@ void BytecodeExecutor::runThread(BytecodeThread &thread) {
     }
 
 done:;
-#if defined(__XBOX__)
+#ifdef SE_XBOX_TRACE_JIT_EXEC
     if (thread.finished && !thread.statsReported) {
         thread.statsReported = true;
         const std::string spriteName = thread.sprite ? thread.sprite->name : "<unknown>";

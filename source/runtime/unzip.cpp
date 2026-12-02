@@ -23,7 +23,7 @@
 #include <renderers/xbox/image_xbox.hpp>
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__XBOX__)
 #define NOMINMAX
 #include <windows.h>
 #else
@@ -37,6 +37,9 @@
 #ifdef USE_BUNDLE
 #include <bundle_archives.hpp>
 #include <sstream>
+#ifdef __XBOX__
+#include <strstream>
+#endif
 #endif
 
 SE_Mutex &unzipStateMutex() {
@@ -142,7 +145,20 @@ int Unzip::openFile(std::istream *&file, ProjectFormat format) {
     Scratch::projectType = ProjectType::EMBEDDED;
 #ifdef USE_BUNDLE
     if (auto entry = project.find(embeddedFilename)) {
-        file = new std::istringstream(project.load_text(*entry));
+#ifdef __XBOX__
+        // Stored bundle entries reside in the executable for the life of the title.
+        // Give the loader a seekable view over those bytes.
+        if (entry->method() == BUNDLE_METHOD_STORE) {
+            bundle_stream stored{};
+            if (entry->size() != entry->raw().compressed_size || bundle_open(&entry->raw(), &stored) != BUNDLE_OK)
+                return 0;
+            file = new std::istrstream(reinterpret_cast<const char *>(stored.cursor), entry->size());
+            bundle_close(&stored);
+        } else
+#endif
+        {
+            file = new std::istringstream(project.load_text(*entry));
+        }
         file->seekg(0, std::ios::end);
     }
 #else

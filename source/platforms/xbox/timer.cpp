@@ -1,20 +1,13 @@
+#include <SDL3/SDL_timer.h>
 #include <timer.hpp>
-#include <windows.h>
+#include <replay.hpp>
 
-static uint64_t getFrequency() {
-    static uint64_t freq = 0;
-    if (freq == 0) {
-        LARGE_INTEGER li;
-        QueryPerformanceFrequency(&li);
-        freq = static_cast<uint64_t>(li.QuadPart);
-    }
-    return freq;
-}
+std::atomic<int64_t> Replay::clockNs{-1};
 
-static uint64_t getCounter() {
-    LARGE_INTEGER li;
-    QueryPerformanceCounter(&li);
-    return static_cast<uint64_t>(li.QuadPart);
+static inline uint64_t nowNs() {
+    const int64_t virtualNs = Replay::clockNs.load(std::memory_order_relaxed);
+    if (virtualNs >= 0) return static_cast<uint64_t>(virtualNs);
+    return SDL_GetTicksNS();
 }
 
 Timer::Timer(const bool autoStart) {
@@ -22,23 +15,18 @@ Timer::Timer(const bool autoStart) {
 }
 
 void Timer::start() {
-    startTime = getCounter();
+    startTime = nowNs();
 }
 
 uint64_t Timer::getTimeMs() {
-    uint64_t current = getCounter();
-    uint64_t freq = getFrequency();
-    if (freq == 0) return 0;
-    uint64_t elapsed = (current >= startTime) ? (current - startTime) : 0;
-    uint64_t sec = elapsed / freq;
-    uint64_t rem = elapsed % freq;
-    return (sec * 1000) + ((rem * 1000) / freq);
+    uint64_t currentTime = nowNs();
+    uint64_t diffNs = currentTime - startTime;
+    return diffNs / 1000000;
 }
 
 double Timer::getTimeMsDouble() {
-    uint64_t current = getCounter();
-    uint64_t freq = getFrequency();
-    if (freq == 0) return 0.0;
-    double elapsed = static_cast<double>(current >= startTime ? (current - startTime) : 0);
-    return (elapsed * 1000.0) / static_cast<double>(freq);
+    uint64_t currentTime = nowNs();
+
+    uint64_t diffNs = currentTime - startTime;
+    return static_cast<double>(diffNs) / 1000000.0;
 }

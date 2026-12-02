@@ -12,117 +12,54 @@
 #include <runtime.hpp>
 
 #ifdef __XBOX__
-#include <hal/debug.h>
-#include <hal/xbox.h>
-#include <usbh_lib.h>
-#include <windows.h>
-#include <xboxkrnl/xboxkrnl.h>
-#include <xid_driver.h>
+#include <SDL3/SDL_timer.h>
+#include <xodk/input/usb.h>
+#include <xodk/input/xid.h>
+#include <xodk/title/title.h>
 
 static constexpr int CONTROLLER_DEADZONE_X = XboxNativeInput::deadzoneX;
 static constexpr int CONTROLLER_DEADZONE_Y = XboxNativeInput::deadzoneY;
 static constexpr int CONTROLLER_DEADZONE_TRIGGER = XboxNativeInput::buttonThreshold;
 static XboxNativeInput::Controllers s_controllers;
-static std::array<xid_dev_t *, 4> s_padDevices{};
-static bool s_usbStackInitialized = false;
-
-static void on_xid_int_read(UTR_T *utr) {
-    if (!utr) return;
-    const auto dev = static_cast<xid_dev_t *>(utr->context);
-    for (size_t i = 0; i < s_padDevices.size(); ++i) {
-        if (!dev || s_padDevices[i] != dev) continue;
-        if (utr->status < 0) {
-            s_controllers.invalidate(i);
-            return;
-        }
-        s_controllers.submit(i, utr->buff, utr->xfer_len, GetTickCount());
-        utr->xfer_len = 0;
-        utr->bIsTransferDone = 0;
-        if (usbh_int_xfer(utr) != USBH_OK) {
-            s_controllers.invalidate(i);
-            utr->bIsTransferDone = 1; // The next main-thread poll can retry this read.
-        }
-        return;
-    }
-}
-
-static void on_xid_connection(xid_dev_t *dev, int status) {
-    if (status < 0 || !dev || dev->xid_desc.bType != XID_TYPE_GAMECONTROLLER) return;
-    for (auto existing : s_padDevices) if (existing == dev) return;
-    for (size_t i = 0; i < s_padDevices.size(); ++i) {
-        if (s_padDevices[i]) continue;
-        const KIRQL previous = KeRaiseIrqlToDpcLevel();
-        s_controllers.connect(i);
-        s_padDevices[i] = dev;
-        KfLowerIrql(previous);
-        usbh_xid_read(dev, 0, reinterpret_cast<void *>(on_xid_int_read));
-        Log::log("NV2A Input: controller connected uid=" + std::to_string(dev->uid));
-        return;
-    }
-}
-
-static void on_xid_disconnection(xid_dev_t *dev, int status) {
-    (void)status;
-    for (size_t i = 0; i < s_padDevices.size(); ++i) {
-        if (!dev || s_padDevices[i] != dev) continue;
-        const KIRQL previous = KeRaiseIrqlToDpcLevel();
-        s_controllers.disconnect(i);
-        s_padDevices[i] = nullptr;
-        KfLowerIrql(previous);
-        Log::log("NV2A Input: controller disconnected uid=" + std::to_string(dev->uid));
-    }
-}
-
-static void ensureUsbStack() {
-    if (s_usbStackInitialized) return;
-    usbh_core_init();
-    usbh_xid_init();
-    usbh_install_xid_conn_callback(on_xid_connection, on_xid_disconnection);
-    s_usbStackInitialized = true;
-    for (auto dev = usbh_xid_get_device_list(); dev; dev = dev->next) on_xid_connection(dev, 0);
-}
-
-static bool copyActiveReport(XboxNativeInput::Report &report, bool &backPressed) {
-    // NXDK completes transfers in an OHCI DPC. Match SDL's short DPC-level
-    // snapshot instead of copying a report while its bytes are being replaced.
-    const KIRQL previous = KeRaiseIrqlToDpcLevel();
-    const bool valid = s_controllers.copyActive(report);
-    backPressed = s_controllers.consumeBackPress();
-    KfLowerIrql(previous);
-    return valid;
-}
+static std::array<uint32_t, 4> padIds{};
 #endif
 
 InputDevice_Xbox::InputDevice_Xbox() {
-#ifdef __XBOX__
-    ensureUsbStack();
-#endif
+    xodk_usb_start();
+    xodk_xid_register_driver();
 }
 
-InputDevice_Xbox::~InputDevice_Xbox() = default;
+InputDevice_Xbox::~InputDevice_Xbox() {
+    xodk_usb_stop();
+    s_controllers = {};
+    padIds = {};
+}
 
 void InputDevice_Xbox::pollControllers() {
-#ifdef __XBOX__
-    ensureUsbStack();
-    usbh_pooling_hubs();
-    // The SDK rejects a duplicate in-flight read and frees completed transfers.
-    // Retrying here recovers an errored pipe without allocating in the callback.
-    for (auto dev : s_padDevices) if (dev) usbh_xid_read(dev, 0, reinterpret_cast<void *>(on_xid_int_read));
-    const KIRQL previous = KeRaiseIrqlToDpcLevel();
-    const bool reset = s_controllers.resetRequested(GetTickCount());
-    const int active = s_controllers.activeIndex();
-    KfLowerIrql(previous);
-    static int previousActive = -1;
-    if (active != previousActive) {
-        if (active >= 0) Log::log("NV2A Input: active controller uid=" + std::to_string(s_padDevices[active]->uid));
-        else Log::log("NV2A Input: no controller report available.");
-        previousActive = active;
+    xodk_usb_poll_hubs();
+    std::array<bool, 4> present{};
+    const auto now = static_cast<uint32_t>(SDL_GetTicks());
+    for (auto *dev = xodk_xid_first_device(); dev; dev = xodk_xid_next_device(dev)) {
+        if (xodk_xid_get_class(dev) != XODK_XID_CLASS_GAME_CONTROLLER) continue;
+        const int port = xodk_xid_get_port(dev) - 1;
+        if (port < 0 || port >= 4) continue;
+        present[port] = true;
+        const auto id = xodk_xid_get_unique_id(dev);
+        if (padIds[port] != id) {
+            padIds[port] = id;
+            s_controllers.connect(port);
+        }
+        XboxNativeInput::Report report;
+        const auto size = xodk_xid_take_report(dev, report.data(), report.size());
+        if (size) s_controllers.submit(port, report.data(), size, now);
     }
-    if (reset) {
-        Log::log("Xbox reset combo: rebooting to the configured dashboard.");
-        XReboot();
+    for (size_t i = 0; i < present.size(); ++i) {
+        if (!present[i] && padIds[i]) {
+            s_controllers.disconnect(i);
+            padIds[i] = 0;
+        }
     }
-#endif
+    if (s_controllers.resetRequested(now)) xodk_title_reboot();
 }
 
 std::array<int, 2> InputDevice_Xbox::getTouchPosition() {
@@ -146,8 +83,8 @@ void InputDevice_Xbox::getInput() {
 #ifdef __XBOX__
     pollControllers();
     XboxNativeInput::Report report;
-    bool backPressed = false;
-    if (copyActiveReport(report, backPressed)) {
+    const bool backPressed = s_controllers.consumeBackPress();
+    if (s_controllers.copyActive(report)) {
         uint16_t dButtons = uint16_t(report[2]) | (uint16_t(report[3]) << 8);
         uint8_t btnA = report[4];
         uint8_t btnB = report[5];

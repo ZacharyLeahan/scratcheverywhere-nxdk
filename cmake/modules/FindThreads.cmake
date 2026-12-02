@@ -1,14 +1,11 @@
-# Custom FindThreads module for cross-compiling platforms like Xbox (NXDK)
-# which provide threading via WinAPI instead of POSIX pthreads and where
-# CMAKE_SYSTEM_NAME is not "Windows".
-
+# Xbox thread primitives are supplied by the SDK archive.
 if(XBOX)
     set(Threads_FOUND TRUE)
     set(CMAKE_THREAD_LIBS_INIT "")
     set(CMAKE_HAVE_THREADS_LIBRARY 1)
     set(CMAKE_USE_WIN32_THREADS_INIT 1)
     set(CMAKE_USE_PTHREADS_INIT 0)
-    set(CMAKE_HAVE_LIBC_PTHREAD 1)
+    set(CMAKE_HAVE_LIBC_PTHREAD 0)
 
     if(NOT TARGET Threads::Threads)
         add_library(Threads::Threads INTERFACE IMPORTED GLOBAL)

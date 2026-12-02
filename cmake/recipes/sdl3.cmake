@@ -1,5 +1,7 @@
 function(_recipe_SDL3_toolchain)
-    if(EMSCRIPTEN)
+    if(XBOX)
+        add_library(SDL3 INTERFACE) # SDL is bundled in libxodk.a
+    elseif(EMSCRIPTEN)
         add_library(SDL3 INTERFACE)
         target_compile_options(SDL3 INTERFACE "-sUSE_SDL=3")
         target_link_options(SDL3 INTERFACE "-sUSE_SDL=3")
@@ -8,7 +10,7 @@ endfunction()
 
 function(_recipe_SDL3_system)
     if(XBOX)
-        return() # nxdk provides its own SDL3 port; never use the host's
+        return() # XODK provides SDL3; never use the host's
     endif()
 
     cl_format_pkgconfig_req("sdl3" "${CL_VERSION_REQ}" PKG_SPEC)
@@ -57,29 +59,6 @@ function(_recipe_SDL3_package)
 endfunction()
 
 function(_recipe_SDL3_source)
-    if(XBOX)
-        set(NXDK_SDL3_REPO "https://github.com/Ryzee119/nxdk-sdl3.git")
-        set(NXDK_SDL3_REF "ea09abc9164d8142414d482af011c4904cc61b53")
-        if(DEFINED ENV{NXDK_SDL3_DIR} AND EXISTS "$ENV{NXDK_SDL3_DIR}")
-            set(NXDK_SDL3_REPO "$ENV{NXDK_SDL3_DIR}")
-        endif()
-
-        set(NXDK_SDL3_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nxdk-sdl3.patch")
-        file(SHA256 "${NXDK_SDL3_PATCH}" NXDK_SDL3_PATCH_HASH)
-        string(SUBSTRING "${NXDK_SDL3_PATCH_HASH}" 0 12 NXDK_SDL3_PATCH_KEY)
-        # Catalog keys source checkouts by repository and ref, excluding patches.
-        # Isolate each local patch revision so an incremental build cannot skip it.
-        set(CATALOG_CACHE_DIR "${CMAKE_BINARY_DIR}/.cache/nxdk-sdl3-${NXDK_SDL3_PATCH_KEY}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NXDK_SDL3_PATCH}")
-        cl_import_source(
-            NAME SDL3
-            REPO "${NXDK_SDL3_REPO}"
-            REF "${NXDK_SDL3_REF}"
-            PATCHES "${NXDK_SDL3_PATCH}"
-        )
-        return()
-    endif()
-
     set(SDL_BUILD_SHARED "ON")
     set(SDL_BUILD_STATIC "ON")
 

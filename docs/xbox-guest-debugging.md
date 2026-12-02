@@ -11,17 +11,14 @@ On Apple Silicon, the tested tools are Homebrew's `i386-elf-gdb` and `binutils`:
 ```sh
 brew install i386-elf-gdb binutils
 bash scripts/build-xbox.sh -DSE_XBOX_FORCE_480P=ON -DSE_MENU=ON \
-  -DSE_LOADSCREEN=OFF -DSE_USE_LWMEM=OFF -DSE_XBOX_DEBUG_SYMBOLS=ON
+  -DSE_LOADSCREEN=OFF -DSE_XBOX_DEBUG_SYMBOLS=ON
 ```
 
 `SE_XBOX_DEBUG_SYMBOLS` defaults to OFF. When enabled, application sources keep
-their Release optimization and gain DWARF 4 information. The linker retains
+their Release optimization and the SDK's DWARF 4 information. The linker retains
 dead-code removal and identical-code folding. GNU objcopy converts the linked
-PE image to `build-xbox/scratch-xbox-symbols.elf`, preserving virtual addresses.
-Debug sections are then stripped from the PE before CXBE packages it. Keeping
-those sections in the XBE made it about 107MB; stripping them restored a roughly
-9MB XBE while leaving the approximately 110MB symbol companion on the host.
-Always pair an ISO/XBE with the symbols from the same build.
+PE image to `build-xodk/scratch-xbox-symbols.elf`, preserving virtual addresses.
+Debug sections are then stripped from the PE before CXBE packages it. Always pair an ISO/XBE with the symbols from the same build.
 
 ## Launch and attach
 
@@ -34,7 +31,7 @@ helper. For the tested Mac installation:
   --config "$HOME/Library/Application Support/xemu/xemu/xemu.toml"
 ```
 
-The helper copies the HDD and EEPROM into ignored `build-xbox/xemu-debug` on
+The helper copies the HDD and EEPROM into ignored `build-xodk/xemu-debug` on
 first use, writes a separate `guest.toml`, enables 128MB and a NAT/DHCP backend,
 and starts paused. HDD writes are temporary (`-snapshot`). It preserves the
 source configuration and source disk files. Stop this debug instance before
@@ -59,7 +56,7 @@ Only run one instance against a given private work directory.
 In another terminal, from this repository:
 
 ```sh
-i386-elf-gdb -q -nx build-xbox/scratch-xbox-symbols.elf \
+i386-elf-gdb -q -nx build-xodk/scratch-xbox-symbols.elf \
   -x scripts/xbox-guest.gdb
 ```
 

@@ -79,6 +79,6 @@ with tempfile.TemporaryDirectory(prefix="nv2a-dxt-") as folder:
     (folder / "test.cpp").write_text(source)
     exe = folder / "test"
     subprocess.run(["clang++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-g",
-                    "-I", str(root / "source/renderers/nv2a"), str(folder / "test.cpp"),
+                    "-I", str(root / "source/renderers/xbox"), str(folder / "test.cpp"),
                     "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

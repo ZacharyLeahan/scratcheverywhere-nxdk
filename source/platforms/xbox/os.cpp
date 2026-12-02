@@ -1,24 +1,13 @@
-#include <errno.h>
-#include <hal/debug.h>
-#include <hal/xbox.h>
-#include <hal/video.h>
 #include <log.hpp>
-#include <lwip/debug.h>
-#include <lwip/tcpip.h>
-#include <nxdk/mount.h>
-#include <nxdk/net.h>
 #include <os.hpp>
-#include <stdio.h>
-#include <windows.h>
-#include <xboxkrnl/xboxkrnl.h>
+#include <direct.h>
+#include <xodk/console/storage.h>
+#include <xodk/graphics/video.h>
+#include <xodk/network/network.h>
+#include <xodk/runtime/memory.h>
+#include <xodk/title/title.h>
 
-#ifndef NXDK_CUSTOM_PATCHES_APPLIED
-#error "CRITICAL: NXDK was built without the required custom patches!"
-#endif
-
-extern "C" {
-extern struct netif *g_pnetif;
-}
+extern "C" const unsigned long xodk_main_thread_stack_size = 512 * 1024;
 
 namespace OS {
 bool toExit = false;
@@ -27,34 +16,16 @@ bool isExpanded = false;
 std::string *customProjectsPath = nullptr;
 } // namespace OS
 
-bool initNetworking() {
-    if (OS::isOnline()) {
-        Log::log("Network already initialized.");
-        if (g_pnetif && netif_ip4_addr(g_pnetif)) {
-            Log::log(std::string("IP address.. ") + ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
-        }
-#ifdef SE_XBOX_TRACE_LOG_HOST
-        Log::initNetworkTrace();
-#endif
-        return true;
-    }
-
-    Log::log("Initializing network...");
-    int status = nxNetInit(NULL);
-    if (status != 0) {
-        Log::logError("Network initialization failed: " + std::to_string(status));
+static bool initNetworking() {
+    if (xodk_network_is_started()) return true;
+    xodk_ipv4_settings settings{};
+    settings.mode = XODK_NETWORK_DHCP;
+    const auto result = xodk_network_initialize(&settings);
+    if (result != XODK_NETWORK_INITIALIZE_SUCCESS) {
+        Log::logWarning(xodk_network_describe_initialize_result(result));
         return false;
     }
-
-    if (g_pnetif && netif_ip4_addr(g_pnetif)) {
-        Log::log(std::string("IP address.. ") + ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
-        Log::log(std::string("Mask........ ") + ip4addr_ntoa(netif_ip4_netmask(g_pnetif)));
-        Log::log(std::string("Gateway..... ") + ip4addr_ntoa(netif_ip4_gw(g_pnetif)));
-    }
-#ifdef SE_XBOX_TRACE_LOG_HOST
     Log::initNetworkTrace();
-#endif
-    Log::log("Network initialized successfully.");
     return true;
 }
 
@@ -66,31 +37,28 @@ void OS::requestSystemAction(SystemAction action) {
 }
 
 bool OS::init() {
-    XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+    xodk_video_set_mode(640, 480, 32, XODK_VIDEO_DEFAULT_REFRESH_HZ);
 
     // Verify D: is mounted
-    if (!nxIsDriveMounted('D')) {
+    if (!xodk_console_is_drive_mounted('D')) {
         Log::logError("D: mount failure!\n");
-        Sleep(5000);
         return false;
     }
 
     // Mount C:
-    if (!nxIsDriveMounted('C')) {
-        bool ret = nxMountDrive('C', "\\Device\\Harddisk0\\Partition2\\");
+    if (!xodk_console_is_drive_mounted('C')) {
+        bool ret = xodk_console_mount_drive('C', "\\Device\\Harddisk0\\Partition2\\");
         if (!ret) {
             Log::logError("C: mount failure!\n");
-            Sleep(5000);
             return false;
         }
     }
 
     // Mount E:
-    if (!nxIsDriveMounted('E')) {
-        bool ret = nxMountDrive('E', "\\Device\\Harddisk0\\Partition1\\");
+    if (!xodk_console_is_drive_mounted('E')) {
+        bool ret = xodk_console_mount_drive('E', "\\Device\\Harddisk0\\Partition1\\");
         if (!ret) {
             Log::logError("E: mount failure!\n");
-            Sleep(5000);
             return false;
         }
     }
@@ -101,13 +69,7 @@ bool OS::init() {
     Log::log("OS initialized.");
 
     // Expanded-RAM detection must not depend on the optional heap override.
-    MM_STATISTICS stats = {};
-    stats.Length = sizeof(stats);
-    if (NT_SUCCESS(MmQueryStatistics(&stats))) {
-        isExpanded = stats.TotalPhysicalPages > (64u * 1024u * 1024u / 4096u);
-        Log::log("Detected RAM: " + std::to_string(stats.TotalPhysicalPages / 256u) +
-                 " MB; available: " + std::to_string(stats.AvailablePages / 256u) + " MB");
-    }
+    isExpanded = xodk_runtime_get_total_memory_bytes() > 64u * 1024u * 1024u;
 
     initNetworking();
     return true;
@@ -117,15 +79,12 @@ void OS::deinit() {
 #ifdef SE_XBOX_TRACE_LOG_HOST
     Log::closeNetworkTrace();
 #endif
-    nxNetShutdown();
+    xodk_network_shutdown();
     if (systemAction == SystemAction::None) return;
     fflush(NULL);
-    if (systemAction == SystemAction::Launcher) XLaunchXBE("E:\\Dashboard\\default.xbe");
-    if (systemAction == SystemAction::Shutdown) {
-        if (NT_SUCCESS(HalWriteSMBusValue(0x20, 0x02, FALSE, 0x80)))
-            for (;;) Sleep(1000);
-    }
-    XReboot();
+    if (systemAction == SystemAction::Launcher) xodk_title_launch("E:\\Dashboard\\default.xbe", nullptr);
+    if (systemAction == SystemAction::Shutdown) xodk_title_power_off();
+    xodk_title_reboot();
 }
 
 std::string OS::getPlatform() {
@@ -158,13 +117,10 @@ std::string OS::getRomFSLocation() {
 }
 
 bool OS::isOnline() {
-    if (g_pnetif &&
-        netif_is_up(g_pnetif) &&
-        netif_ip4_addr(g_pnetif) &&
-        netif_ip4_addr(g_pnetif)->addr != 0) {
-        return true;
-    }
-    return false;
+    if (!xodk_network_is_started()) return false;
+    xodk_network_interface_addresses addresses{};
+    xodk_network_get_addresses(&addresses);
+    return addresses.link_up && addresses.address.octets[0] != 0;
 }
 
 bool OS::initWifi() {
@@ -177,46 +133,4 @@ void OS::deInitWifi() {
 
 std::string OS::getUsername() {
     return "Player";
-}
-
-// Patches to fopen and mkdir to support xbox paths
-// without these, many functions would fail for silly reasons
-
-#undef mkdir
-int _mkdir(const char *dirname) {
-    if (!dirname) return -1;
-
-    char fixed_dirname[260];
-    strncpy(fixed_dirname, dirname, sizeof(fixed_dirname) - 1);
-    fixed_dirname[sizeof(fixed_dirname) - 1] = '\0';
-    for (int i = 0; fixed_dirname[i]; i++) {
-        if (fixed_dirname[i] == '/') fixed_dirname[i] = '\\';
-    }
-
-    // If it's a drive letter like "E:" or "E:\", just return 0
-    size_t len = strlen(fixed_dirname);
-    if (len >= 2 && fixed_dirname[1] == ':') {
-        if (len == 2 || (len == 3 && fixed_dirname[2] == '\\')) {
-            return 0;
-        }
-    }
-    if (CreateDirectoryA(fixed_dirname, NULL)) {
-        return 0;
-    }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        errno = EEXIST;
-    }
-    return -1;
-}
-
-#undef fopen
-extern "C" FILE *xbox_fopen(const char *filename, const char *mode) {
-    if (!filename) return NULL;
-    char fixed_filename[260];
-    strncpy(fixed_filename, filename, sizeof(fixed_filename) - 1);
-    fixed_filename[sizeof(fixed_filename) - 1] = '\0';
-    for (int i = 0; fixed_filename[i]; i++) {
-        if (fixed_filename[i] == '/') fixed_filename[i] = '\\';
-    }
-    return fopen(fixed_filename, mode);
 }

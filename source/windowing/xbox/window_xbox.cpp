@@ -7,9 +7,7 @@
 #include <renderer.hpp>
 
 #ifdef __XBOX__
-#include <hal/video.h>
-#include <usbh_lib.h>
-#include <windows.h>
+#include <xodk/graphics/video.h>
 #endif
 
 WindowXbox::WindowXbox(int width, int height, const std::string &title) {
@@ -22,15 +20,15 @@ WindowXbox::WindowXbox(int width, int height, const std::string &title) {
     this->pixelDensity = 1.0f;
 
 #ifdef __XBOX__
-    if (!XVideoSetMode(this->width, this->height, vds.bpp, REFRESH_DEFAULT)) {
+    if (!xodk_video_set_mode(this->width, this->height, vds.bpp, XODK_VIDEO_DEFAULT_REFRESH_HZ)) {
         this->width = 640;
         this->height = 480;
-        if (!XVideoSetMode(this->width, this->height, 32, REFRESH_DEFAULT)) {
+        if (!xodk_video_set_mode(this->width, this->height, 32, XODK_VIDEO_DEFAULT_REFRESH_HZ)) {
             error = "Failed to set Xbox video mode";
             return;
         }
     }
-    VIDEO_MODE vm = XVideoGetMode();
+    const auto vm = xodk_video_get_mode();
     this->width = vm.width;
     this->height = vm.height;
 #endif

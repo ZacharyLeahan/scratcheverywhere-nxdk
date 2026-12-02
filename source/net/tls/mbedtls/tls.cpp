@@ -1,3 +1,7 @@
+#ifdef XODK
+#include "network/tls/mbedtls_platform.h"
+#include "network/tls/random.h"
+#endif
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
@@ -26,12 +30,19 @@ struct BioCtx {
 
 struct TlsStream::Impl {
     BioCtx bio;
+#ifdef XODK
+    bool xodkReady = false;
+#endif
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
 
     explicit Impl(SE_Socket &s) : bio(s) {
+#ifdef XODK
+        // Install the SDK threading hooks before constructing Mbed TLS contexts.
+        xodkReady = xodk::network::tls::StartMbedTls();
+#endif
         mbedtls_ssl_init(&ssl);
         mbedtls_ssl_config_init(&conf);
         mbedtls_entropy_init(&entropy);
@@ -99,12 +110,20 @@ bool TlsStream::handshake(const std::string &hostname, int timeoutMs) {
         return false;
     };
     int ret;
+#ifdef XODK
+    if (!impl->xodkReady) { lastError = "XODK TLS initialization failed"; return false; }
+#else
     if ((ret = mbedtls_entropy_add_source(&impl->entropy, entropySource, nullptr, 32, MBEDTLS_ENTROPY_SOURCE_STRONG)) != 0) return fail("entropy", ret);
     if ((ret = mbedtls_ctr_drbg_seed(&impl->drbg, mbedtls_entropy_func, &impl->entropy, nullptr, 0)) != 0) return fail("drbg seed", ret);
 
+#endif
     if ((ret = mbedtls_ssl_config_defaults(&impl->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) != 0) return fail("ssl config", ret);
     mbedtls_ssl_conf_authmode(&impl->conf, MBEDTLS_SSL_VERIFY_NONE);
+#ifdef XODK
+    mbedtls_ssl_conf_rng(&impl->conf, xodk::network::tls::GenerateRandomBytes, nullptr);
+#else
     mbedtls_ssl_conf_rng(&impl->conf, mbedtls_ctr_drbg_random, &impl->drbg);
+#endif
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
     mbedtls_ssl_conf_max_tls_version(&impl->conf, MBEDTLS_SSL_VERSION_TLS1_2);
 #endif

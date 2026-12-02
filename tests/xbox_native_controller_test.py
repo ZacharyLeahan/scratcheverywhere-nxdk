@@ -115,5 +115,5 @@ int main() {
 ''')
     exe = tmp / 'test'
     subprocess.run(['c++','-std=c++17','-fsanitize=address,undefined',
-                    '-I'+str(root/'include/windowing/nv2a'),str(source),'-o',str(exe)],check=True)
+                    '-I'+str(root/'include/windowing/xbox'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

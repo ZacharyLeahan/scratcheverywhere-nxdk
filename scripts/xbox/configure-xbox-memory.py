@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Allow an NXDK XBE to use expanded RAM without changing other header flags."""
+"""Allow an Xbox executable to use expanded RAM without changing other header flags."""
 import argparse
 import struct
 from pathlib import Path

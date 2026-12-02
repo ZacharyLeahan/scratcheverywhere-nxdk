@@ -8,9 +8,7 @@ set(CATALOG_RECIPES
     miniz:miniz.cmake
 	SDL2:sdl2.cmake
     SDL3:sdl3.cmake
-    nxdk:nxdk.cmake
     mbedtls:mbedtls.cmake
     cafeglsl:cafeglsl.cmake
-    nxaudio:nxaudio.cmake
     sljit:sljit.cmake
 )

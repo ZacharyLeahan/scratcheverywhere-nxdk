@@ -138,7 +138,7 @@ std::pair<bool, bool> Scratch::stepScratchProject(ScriptThread &monitorDisplayTh
         if (debugVars) scriptTimer.start();
 
 #ifdef __XBOX__
-        // Bypasses the NXDK's broken std::to_string(double) implementation
+        // Format milliseconds with three decimal places.
         auto formatMs = [](double timeMs) -> std::string {
             int ms = static_cast<int>(timeMs);
             int us = static_cast<int>((timeMs - ms) * 1000.0);

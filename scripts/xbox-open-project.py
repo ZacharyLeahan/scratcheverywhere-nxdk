@@ -1,7 +1,7 @@
 """GDB command: xbox-open-project D:/p.sb2 (before the first format detection).
 
 Select a short DVD-root project path without rebuilding the Xbox executable.
-Only an empty 32-bit little-endian NXDK/libc++ string may be changed. This is a
+Only an empty 32-bit little-endian XODK/libc++ string may be changed. This is a
 debugger-only input; the executable and game scripts are not patched.
 """
 import re
@@ -23,11 +23,10 @@ class XboxOpenProject(gdb.Command):
         frame = gdb.newest_frame()
         if frame is None or "detectFormat" not in (frame.name() or ""):
             raise gdb.GdbError("Stop at Unzip::detectFormat before the initial project load.")
-        symbols = gdb.execute("info variables filePath@Unzip", to_string=True)
-        matches = re.findall(r"^(0x[0-9a-fA-F]+)\s+\?filePath@Unzip@@", symbols, re.MULTILINE)
-        if len(matches) != 1:
-            raise gdb.GdbError("Could not uniquely locate Unzip::filePath in the matching Xbox symbols.")
-        address = int(matches[0], 16)
+        file_path = gdb.parse_and_eval("Unzip::filePath")
+        if file_path.type.sizeof != 12:
+            raise gdb.GdbError("Expected the Xbox libc++ 12-byte string layout.")
+        address = int(file_path.address)
         inferior = gdb.selected_inferior()
         old = bytes(inferior.read_memory(address, 12))
         # The low bit marks a heap string; other bits hold a short string's size.

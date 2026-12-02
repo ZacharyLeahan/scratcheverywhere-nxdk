@@ -16,13 +16,13 @@
 
 XGUX_API
 void xgux_draw_arrays(XguPrimitiveType mode, unsigned int start, unsigned int count) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_begin(p, mode);
     while(count > 0) {
 
         /* Start next batch */
-        pb_end(p);
-        p = pb_begin();
+        xodk_gpu_end_push(p);
+        p = xodk_gpu_begin_push();
 
         //FIXME: Maximum batch should be 256 elements maximum, will this work fine with all primitive types?
         unsigned int batch_count = MIN(count, MAX_BATCH);
@@ -32,12 +32,12 @@ void xgux_draw_arrays(XguPrimitiveType mode, unsigned int start, unsigned int co
         count -= batch_count;
     }
     p = xgu_end(p);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_draw_elements16(XguPrimitiveType mode, const uint16_t* elements, unsigned int count) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_begin(p, mode);
 
     /* Submit elements in pairs if possible */
@@ -46,8 +46,8 @@ void xgux_draw_elements16(XguPrimitiveType mode, const uint16_t* elements, unsig
     while(i < pair_count) {
 
         /* Start next batch */
-        pb_end(p);
-        p = pb_begin();
+        xodk_gpu_end_push(p);
+        p = xodk_gpu_begin_push();
 
         unsigned int batch_pair_count = MIN(pair_count - i, MAX_BATCH);
         p = xgu_element16(p, &elements[i * 2], batch_pair_count * 2);
@@ -62,20 +62,20 @@ void xgux_draw_elements16(XguPrimitiveType mode, const uint16_t* elements, unsig
     }
 
     p = xgu_end(p);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_draw_elements32(XguPrimitiveType mode, const uint32_t* elements, unsigned int count) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_begin(p, mode);
 
     /* Submit elements */
     while(count > 0) {
 
         /* Start next batch */
-        pb_end(p);
-        p = pb_begin();
+        xodk_gpu_end_push(p);
+        p = xodk_gpu_begin_push();
 
         unsigned int batch_count = MIN(count, MAX_BATCH);
         p = xgu_element32(p, elements, batch_count);
@@ -85,47 +85,47 @@ void xgux_draw_elements32(XguPrimitiveType mode, const uint32_t* elements, unsig
     }
 
     p = xgu_end(p);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_set_clear_rect(unsigned int x, unsigned int y,
                          unsigned int width, unsigned int height) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_clear_rect_horizontal(p, x, x+width);
     p = xgu_set_clear_rect_vertical(p, y, y+height);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_set_depth_range(float znear, float zfar) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     uint32_t control0 = NV097_SET_CONTROL0_TEXTUREPERSPECTIVE | NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE;
     p = push_command_parameter(p, NV097_SET_CONTROL0, control0);
     p = push_command_parameter(p, NV097_SET_ZMIN_MAX_CONTROL, 1);
     p = push_command_parameter(p, NV097_SET_COMPRESS_ZBUFFER_EN, 1);
     p = xgu_set_clip_min(p, znear);
     p = xgu_set_clip_max(p, zfar);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_set_attrib_pointer(XguVertexArray index, XguVertexArrayType format, unsigned int size, unsigned int stride, const void* data) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_vertex_data_array_format(p, index, format, size, stride);
     p = xgu_set_vertex_data_array_offset(p, index, (void*)((uint32_t)data & 0x03ffffff));
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_set_transform_program(int location, unsigned int count, const XguTransformProgramInstruction* instructions) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_transform_program_load(p, location);
     while(count > 0) {
 
         /* Start next batch */
-        pb_end(p);
-        p = pb_begin();
+        xodk_gpu_end_push(p);
+        p = xodk_gpu_begin_push();
 
         unsigned int batch_count = MIN(count, 8);
         p = xgu_set_transform_program(p, instructions, batch_count);
@@ -133,18 +133,18 @@ void xgux_set_transform_program(int location, unsigned int count, const XguTrans
         instructions += batch_count;
         count -= batch_count;
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
 void xgux_set_transform_constant_vec4(int location, unsigned int count, const XguVec4* v) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_transform_constant_load(p, 96 + location);
     while(count > 0) {
 
         /* Start next batch */
-        pb_end(p);
-        p = pb_begin();
+        xodk_gpu_end_push(p);
+        p = xodk_gpu_begin_push();
 
         unsigned int batch_count = MIN(count, 8);
         p = xgu_set_transform_constant(p, v, batch_count);
@@ -152,7 +152,7 @@ void xgux_set_transform_constant_vec4(int location, unsigned int count, const Xg
         v += batch_count;
         count -= batch_count;
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 XGUX_API
@@ -305,7 +305,7 @@ static void magic_power_func(float x, float* a, float* b) {
 // This is reversed from the D3D driver by MS, so this expects the D3D inputs
 XGUX_API
 void xgux_set_light_spot_d3d(unsigned int light_index, float theta, float phi, float falloff, XguVec3 direction) {
-  uint32_t* p = pb_begin();
+  uint32_t* p = xodk_gpu_begin_push();
 
   //FIXME: WTF?!
   {
@@ -333,7 +333,7 @@ void xgux_set_light_spot_d3d(unsigned int light_index, float theta, float phi, f
     p = xgu_set_light_spot_direction(p, light_index, v);
   }
 
-  pb_end(p);
+  xodk_gpu_end_push(p);
 }
 
 
@@ -347,13 +347,13 @@ static void _set_specular_d3d(bool back, float power) {
   magic_power_func(0.5f * power, &k[3], &k[4]);
   k[5] = 1.0f + k[3] - k[4];
 
-  uint32_t *p = pb_begin();
+  uint32_t *p = xodk_gpu_begin_push();
   if (!back) {
     p = xgu_set_specular(p, k[0], k[1], k[2], k[3], k[4], k[5]);
   } else {
     p = xgu_set_back_specular(p, k[0], k[1], k[2], k[3], k[4], k[5]);
   }
-  pb_end(p);
+  xodk_gpu_end_push(p);
 }
 
 XGUX_API
@@ -529,7 +529,7 @@ nv10_get_shininess_coeff(float s, float k[6])
 // This uses code from nouveau which was meant for GL
 XGUX_API
 void xgux_set_light_spot_gl(unsigned int light_index, float exponent, float cutoff, XguVec3 direction) {
-  uint32_t* p = pb_begin();
+  uint32_t* p = xodk_gpu_begin_push();
 
   float k[7];
   //FIXME: Normalize spot-direction first?
@@ -551,20 +551,20 @@ void xgux_set_light_spot_gl(unsigned int light_index, float exponent, float cuto
     p = xgu_set_light_spot_direction(p, light_index, v);
   }
 
-  pb_end(p);
+  xodk_gpu_end_push(p);
 }
 
 static void _set_specular_gl(bool back, float shininess) {
   float k[6];
   nv10_get_shininess_coeff(clamp(shininess, 0.0f, 1024.0f), k);
 
-  uint32_t *p = pb_begin();
+  uint32_t *p = xodk_gpu_begin_push();
   if (!back) {
     p = xgu_set_specular(p, k[0], k[1], k[2], k[3], k[4], k[5]);
   } else {
     p = xgu_set_back_specular(p, k[0], k[1], k[2], k[3], k[4], k[5]);
   }
-  pb_end(p);
+  xodk_gpu_end_push(p);
 }
 
 XGUX_API

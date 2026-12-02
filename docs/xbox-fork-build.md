@@ -1,129 +1,41 @@
-# Building this fork for the Original Xbox
+# Building Scratch Everywhere for the original Xbox
 
-This fork starts from `ScratchEverywhere/ScratchEverywhere` at
-`79a843c33be1f290450bf6c98fc0a7616a850a76`. MikeDev101's original
-`ScratchEverywhere-OGXbox` fork was archived on October 19, 2026; its README
-directs users to upstream, which now includes the Xbox port.
-
-Current main includes the [upstream release 1.3 integration](xbox-upstream-1.3.md)
-and supports both the native NV2A renderer/window with dedicated Xbox audio and
-the legacy Xbox SDL path. Compatibility patches remain in `cmake/patches`;
-the SDK revision matches `docker/Dockerfile.xbox`. Existing saved renderer
-preferences are respected. Build success does not qualify either path on hardware;
-see the [30-game status and known issues](xbox-game-status.md).
+The Xbox target uses Kooscode's XODK v0.1.3 and the native NV2A renderer. The build helper checks out the SDK source through the [ZacharyLeahan fork](https://github.com/ZacharyLeahan/xodk) at `2df93fdfee59cebdd8bd8b043d60eb8066aee16b`. It pairs those sources with the checksum-verified target libraries from the [matching SDK release](https://github.com/kooscode/xodk/releases/tag/v0.1.3).
 
 ## Native build
 
-Install Git, CMake, Make, LLVM (including LLD), Bison, Flex and Rust/Cargo.
-Cargo builds the `dsp56300-asm` host tool used by Xbox audio. On macOS use
-Homebrew LLVM rather than Apple's compiler.
-
-If Rust is not already installed, an isolated official rustup installation can
-be created without changing your shell profile:
+Install Git, CMake, GNU Make, a host C/C++ compiler, curl, unzip, shasum, Python 3, Clang 21, LLVM 21 and LLD 21. With Xcode Command Line Tools installed on macOS, run the following commands.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/se-rustup-init.sh
-CARGO_HOME="$PWD/.cache/toolchains/cargo" \
-RUSTUP_HOME="$PWD/.cache/toolchains/rustup" \
-  sh /tmp/se-rustup-init.sh -y --profile minimal --default-toolchain stable --no-modify-path
-```
-
-The helper automatically uses that local installation. Then build:
-
-```sh
+brew install cmake llvm@21 lld@21
 bash scripts/build-xbox.sh
 ```
 
-The script keeps its patched SDK under `.cache/toolchains/nxdk` and builds
-under `build-xbox`. It does not use or patch a shared NXDK installation.
-The first build downloads dependencies and compiles NXDK. To limit application
-compilation parallelism, set `BUILD_JOBS` (default: 4). Extra arguments are passed
-to CMake, for example `bash scripts/build-xbox.sh -DSE_DECTALK=OFF`.
+On Linux, set `XODK_LLVM` to the LLVM installation prefix (for example `/usr/lib/llvm-21`). The first build downloads the SDK and application dependencies. Linux x86-64 uses the release's host tools. Other hosts build CXBE and extract-xiso from the pinned SDK source.
 
-Expected outputs are `build-xbox/default.xbe` for a modded Xbox and
-`build-xbox/scratch-xbox.iso` for xemu. Producing these files does not establish
-that a build boots or works on hardware; test separately.
+Open `build-xodk/scratch-xbox.iso` in xemu, or install `build-xodk/default.xbe` on a modded Xbox. Put projects in `E:\ScratchEverywhere` for the project browser. To boot directly into a project, place a copy at `romfs/project.sb3` before building. Remove that copy and rebuild to return to the browser.
 
-The Xbox SDL source cache includes the local `nxdk-sdl3.patch` hash. Editing
-that patch triggers reconfiguration and selects a new patched SDL checkout,
-so incremental builds cannot silently keep an earlier driver patch. Existing
-cache revisions are retained. See the [texture-retirement regression](xbox-texture-retirement.md)
-for the driver change that exposed this cache issue.
-
-### First successful local build
-
-On October 25, 2026, `bash scripts/build-xbox.sh` completed on macOS with
-Homebrew Clang 23.1.2 and Rust 1.99.1, using the default Xbox options. The XBE
-header begins with `XBEH`; packaging added that XBE to the XISO successfully.
-That initial build had not yet been boot-tested. Later, separately identified
-emulator and physical results are recorded in the [game status](xbox-game-status.md).
-
-| Output | Bytes | SHA-256 |
-| --- | ---: | --- |
-| `default.xbe` | 9437184 | `f983cf5b0d3f77a4129a45a9f5a7aaa1ee72bcd910ac6ab3438bc374f7dceb36` |
-| `scratch-xbox.iso` | 10027008 | `141ac60ccff104b5422f95714be05de96e90f4f4f6dce0973f4d9708a00ab32c` |
-
-## Upstream container build
-
-With Docker running, use the existing upstream image definition:
+Set `BUILD_DIR` for a separate configuration or `BUILD_JOBS` to change compiler parallelism. Pass extra CMake arguments to enable frame profiling in a separate directory.
 
 ```sh
-mkdir -p romfs build-xbox-export
+BUILD_DIR=build-xodk-profile bash scripts/build-xbox.sh \
+  -DSE_XBOX_PROFILE_FRAMES=ON -DSE_XBOX_TRACE_LOG_HOST=10.0.2.2
+```
+
+The default audio engine streams to the Xbox APU. `SE_XBOX_ALLOW_EXPANDED_RAM=ON` lets an upgraded console use its additional memory. Project downloads, cloud variables and DECtalk are included in the default configuration. See the [backend notes](xbox-backend.md) and [xemu performance measurements](xbox-xodk-performance.md).
+
+## Container build
+
+```sh
 docker build --file docker/Dockerfile.xbox --target exporter \
   --output type=local,dest=build-xbox-export .
 ```
 
-The Xbox workflow is `.github/workflows/nightly-xbox.yml` and supports manual
-dispatch. Forks may require enabling GitHub Actions first.
+The same Dockerfile builds the XBE and XISO in the Xbox GitHub Actions workflow.
 
-## Native renderer options
+## Historical NXDK builds
 
-Upstream 1.3 enables `SE_XBOX_NV2A_HARDWARE_COLOR_ADJUSTMENTS` by default.
-`SE_XBOX_NV2A_HYBRID_HUE` is experimental and remains `OFF`; the normal regression
-results do not qualify that opt-in path. Frame capture and the NV2A startup test
-suite are diagnostic options and remain disabled for normal gameplay builds.
-See the [integration notes](xbox-upstream-1.3.md) for retained fork behavior and
-validation limits. These compile options do not override saved renderer choices.
-
-## Running projects
-
-Put Scratch projects in `E:\ScratchEverywhere` on the console or emulated HDD.
-See <https://scratcheverywhere.github.io/install> for current installation details.
-
-## Expanded-memory hardware tests
-
-Xbox packaging clears the XBE's 64MB limit by default
-(`SE_XBOX_ALLOW_EXPANDED_RAM=ON`). This permits an expanded console to use its
-additional RAM; it does not add RAM to a retail console. Python 3 is required
-for this packaging step. Set the option to `OFF` to retain CXBE's original
-memory-limit flag for comparison.
-
-Earlier 128MB hardware tests loaded Appel's complete map lists with NXDK's
-native allocator. Upstream has since removed the Xbox lwmem override;
-`SE_USE_LWMEM` is no longer a current Xbox build option. Historical lwmem
-investigations in older test notes do not describe the current allocator.
-
-The combined October 29 source tree builds with:
-
-```sh
-BUILD_JOBS=4 bash scripts/build-xbox.sh \
-  -DSE_XBOX_FORCE_480P=ON -DSE_XBOX_ALLOW_EXPANDED_RAM=ON \
-  -DSE_XBOX_DEBUG_SYMBOLS=ON \
-  -DSE_XBOX_PROFILE_FRAMES=OFF -DSE_XBOX_PROFILE_THREADS=OFF \
-  -DSE_XBOX_TRACE_GAME_STATE=OFF -DSE_XBOX_TRACE_MENU_INPUT=OFF
-```
-
-This produces a Release XBE and matching debug symbols with profiling/input
-tracing disabled. The merged build and 21 affected host checks pass; that does
-not replace native-backend physical acceptance or establish FPS. The
-[current dashboard installation](xbox-game-status.md#current-dashboard-installation)
-now uses an ordinary build matching the merged runtime. Its bounded hardware
-results do not qualify all games or both backends.
-
-For diagnostics only, `SE_XBOX_TRACE_GAME_STATE=ON` logs stage variables when
-the runtime pause menu opens. It defaults to `OFF`. See the
-[hardware checklist](xbox-game-qualification.md) for remaining tests.
-
+Earlier upstream merges, hardware results and artifact hashes below apply to the indicated revisions.
 
 ## Upstream synchronization (October 26, 2026)
 

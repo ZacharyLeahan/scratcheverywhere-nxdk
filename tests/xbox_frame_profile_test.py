@@ -79,7 +79,7 @@ assert profile_sources, 'No real profiler call sites found'
 with tempfile.TemporaryDirectory(prefix='xbox-profile-cmake-') as tmp:
     tmp = Path(tmp)
     # Populate each platform optimization glob, so the actual CMake include can
-    # run without NXDK dependencies. Only configure; do not compile Xbox flags
+    # run without Xbox SDK dependencies. Only configure; do not compile Xbox flags
     # using the host compiler.
     fixture_sources = sorted(set(profile_sources + [Path('source/menus/pauseMenu.cpp'),
                                                    Path('source/runtime/collision.cpp')]))

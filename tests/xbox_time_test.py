@@ -8,7 +8,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 UTC = dt.timezone.utc
 epoch = dt.datetime(2000, 1, 1, tzinfo=UTC)
-file_epoch = dt.datetime(1601, 1, 1, tzinfo=UTC)
+file_epoch = dt.datetime(1970, 1, 1, tzinfo=UTC)
 cases = [
     # UTC instants and console offsets; local and UTC dates deliberately differ.
     (dt.datetime(1999, 12, 31, 23, 59, 59, 999000, UTC), 0),
@@ -25,13 +25,12 @@ checks = []
 for instant, offset in cases:
     local = instant.astimezone(dt.timezone(dt.timedelta(minutes=offset)))
     delta = instant - file_epoch
-    ticks = ((delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds) * 10
+    ticks = ((delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds) * 1000
     expected = (instant - epoch).total_seconds() / 86400
     checks.append(f"""
-    clockLocal = {{{local.year}, {local.month}, {(local.weekday() + 1) % 7},
-                  {local.day}, {local.hour}, {local.minute}, {local.second},
-                  {local.microsecond // 1000}}};
-    clockUtc = {{{ticks & 0xffffffff}u, {ticks >> 32}u}};
+    clockLocal = {{{local.year}, {local.month}, {local.day}, {local.hour}, {local.minute},
+                  {local.second}, {local.microsecond * 1000}, {(local.weekday() + 1) % 7}, {offset * 60}}};
+    clockUtc = {ticks}LL;
     assert(TimeSE::getYear() == {local.year});
     assert(TimeSE::getMonth() == {local.month});
     assert(TimeSE::getDay() == {local.day});
@@ -44,34 +43,36 @@ for instant, offset in cases:
 
 with tempfile.TemporaryDirectory(prefix="xbox-time-") as directory:
     work = pathlib.Path(directory)
-    (work / "windows.h").write_text("""#pragma once
+    (work / "SDL3").mkdir()
+    (work / "SDL3/SDL_time.h").write_text("""#pragma once
 #include <cstdint>
-struct SYSTEMTIME {
-    std::uint16_t wYear, wMonth, wDayOfWeek, wDay;
-    std::uint16_t wHour, wMinute, wSecond, wMilliseconds;
-};
-struct FILETIME { std::uint32_t dwLowDateTime, dwHighDateTime; };
-void GetLocalTime(SYSTEMTIME*);
-void GetSystemTimeAsFileTime(FILETIME*);
+using SDL_Time = int64_t;
+struct SDL_DateTime { int year, month, day, hour, minute, second, nanosecond, day_of_week, utc_offset; };
+bool SDL_GetCurrentTime(SDL_Time*);
+bool SDL_TimeToDateTime(SDL_Time, SDL_DateTime*, bool);
 """)
     (work / "clock.cpp").write_text("""#include "time.hpp"
-#include <windows.h>
+#include <SDL3/SDL_time.h>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
-static SYSTEMTIME clockLocal;
-static FILETIME clockUtc;
+static SDL_DateTime clockLocal;
+static SDL_Time clockUtc;
 static int localReads = 0, utcReads = 0;
-void GetLocalTime(SYSTEMTIME* out) { *out = clockLocal; ++localReads; }
-void GetSystemTimeAsFileTime(FILETIME* out) { *out = clockUtc; ++utcReads; }
+bool SDL_GetCurrentTime(SDL_Time* out) { *out = clockUtc; ++utcReads; return true; }
+bool SDL_TimeToDateTime(SDL_Time t, SDL_DateTime* out, bool local) {
+    assert(t == clockUtc && local); *out = clockLocal; ++localReads; return true;
+}
 // Any accidental return to the broken CRT path must fail this test.
 extern "C" struct tm* localtime(const time_t*) { std::abort(); }
 extern "C" time_t mktime(struct tm*) { std::abort(); }
 int main() {
 """ + "".join(checks) + f"""
     assert(localReads == {len(cases) * 7});
-    assert(utcReads == {len(cases)});
+    assert(utcReads == {len(cases) * 8});
+    TimeSE::setVirtualUnixMs(946684800000LL);
+    assert(TimeSE::getYear() == 2000 && TimeSE::getHours() == 0 && TimeSE::getDaysSince2000() == 0.0);
 }}
 """)
     exe = work / "clock"

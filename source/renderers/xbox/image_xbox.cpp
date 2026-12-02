@@ -38,8 +38,7 @@
 #endif
 
 #ifdef __XBOX__
-#include <windows.h>
-#include <xboxkrnl/xboxkrnl.h>
+#include <xodk/runtime/memory.h>
 #endif
 
 constexpr uint32_t XBT_VERSION = 7;
@@ -50,16 +49,7 @@ static constexpr int CACHE_MIN_ALPHA_PIXELS = 256 * 256;
 
 static void logHeapStatus(const std::string &label) {
 #if defined(SE_NV2A_PROFILE) && defined(__XBOX__)
-    MM_STATISTICS stats;
-    memset(&stats, 0, sizeof(stats));
-    stats.Length = sizeof(stats);
-    if (NT_SUCCESS(MmQueryStatistics(&stats))) {
-        size_t freePages = stats.AvailablePages;
-        size_t totalPages = stats.TotalPhysicalPages;
-        NV2A_LOG("Physical Memory Stats [" + label + "]: FreePages=" + std::to_string(freePages) +
-                 " TotalPages=" + std::to_string(totalPages) +
-                 " FreeBytes=" + std::to_string(freePages * 4096));
-    }
+    NV2A_LOG("Memory [" + label + "]: free bytes=" + std::to_string(xodk_runtime_get_available_memory_bytes()));
 #else
     (void)label;
 #endif
@@ -108,12 +98,7 @@ enum : uint32_t {
 
 static size_t getAvailablePhysicalMemory() {
 #ifdef __XBOX__
-    MM_STATISTICS stats;
-    memset(&stats, 0, sizeof(stats));
-    stats.Length = sizeof(stats);
-    if (NT_SUCCESS(MmQueryStatistics(&stats))) {
-        return static_cast<size_t>(stats.AvailablePages) * 4096;
-    }
+    return xodk_runtime_get_available_memory_bytes();
 #endif
     return 64 * 1024 * 1024;
 }

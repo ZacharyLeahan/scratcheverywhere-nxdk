@@ -1,4 +1,11 @@
-if(VITA OR PSP)
+if(XBOX)
+    # Use the archive in libxodk with its matching headers and configuration.
+    # The upstream socket BIO supplies per-operation deadlines for WebSockets.
+    set_property(SOURCE source/net/tls/mbedtls/tls.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${XODK_SOURCE_DIR}/third_party/mbedtls/include" "${XODK_SOURCE_DIR}/make/mbedtls" "${XODK_SOURCE_DIR}/src")
+    set_property(SOURCE source/net/tls/mbedtls/tls.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        MBEDTLS_CONFIG_FILE="xodk_mbedtls_config.h")
+elseif(VITA OR PSP)
     add_library(se_tls_mbedtls INTERFACE)
     target_link_libraries(se_tls_mbedtls INTERFACE mbedtls mbedx509 mbedcrypto)
     target_link_libraries(se-interface INTERFACE se_tls_mbedtls)

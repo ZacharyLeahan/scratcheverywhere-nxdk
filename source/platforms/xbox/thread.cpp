@@ -1,13 +1,9 @@
-#include <chrono>
-#include <mutex>
-#include <process.h>
+#include <SDL3/SDL.h>
 #include <thread.hpp>
-#include <thread>
-#include <unistd.h>
-#include <windows.h>
+#include <mutex>
 
 struct SE_Thread::Impl {
-    HANDLE thread;
+    SDL_Thread *thread;
     bool active = false;
 };
 
@@ -16,11 +12,10 @@ struct ThreadData {
     void *args;
 };
 
-static unsigned CALLBACK win32_Wrapper(void *data) {
+static int SDLCALL runThread(void *data) {
     ThreadData *ctx = static_cast<ThreadData *>(data);
     ctx->entryPoint(ctx->args);
     delete ctx;
-    _endthreadex(0);
     return 0;
 }
 
@@ -35,11 +30,14 @@ bool SE_Thread::create(void (*entryPoint)(void *), void *args, size_t stackSize,
     data->entryPoint = entryPoint;
     data->args = args;
 
-    unsigned id;
-    unsigned stack = stackSize > 0 ? static_cast<unsigned>(stackSize) : 0x80000;
-    impl->thread = (HANDLE)_beginthreadex(nullptr, stack, win32_Wrapper, data, 0, &id);
-
-    if (impl->thread == (HANDLE)-1 || impl->thread == nullptr) {
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, reinterpret_cast<void *>(runThread));
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, data);
+    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name.c_str());
+    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, stackSize ? stackSize : 512 * 1024);
+    impl->thread = SDL_CreateThreadWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!impl->thread) {
         delete data;
         delete impl;
         impl = nullptr;
@@ -57,8 +55,7 @@ SE_Thread::~SE_Thread() {
 void SE_Thread::join() {
     if (impl != nullptr) {
         if (impl->active) {
-            WaitForSingleObject(impl->thread, INFINITE);
-            CloseHandle(impl->thread);
+            SDL_WaitThread(impl->thread, nullptr);
             impl->active = false;
         }
         delete impl;
@@ -68,21 +65,21 @@ void SE_Thread::join() {
 
 void SE_Thread::detach() {
     if (impl != nullptr && impl->active) {
-        CloseHandle(impl->thread);
+        SDL_DetachThread(impl->thread);
         impl->active = false;
     }
 }
 
 void SE_Thread::sleep(uint16_t milliseconds) {
-    Sleep(milliseconds);
+    SDL_Delay(milliseconds);
 }
 
 unsigned int SE_Thread::getCurrentThreadId() {
-    return static_cast<unsigned int>((uintptr_t)GetCurrentThread());
+    return static_cast<unsigned int>(SDL_GetCurrentThreadID());
 }
 
 struct SE_Mutex::Impl {
-    CRITICAL_SECTION mtx;
+    std::recursive_mutex mtx;
 };
 
 SE_Mutex::SE_Mutex() {
@@ -92,13 +89,11 @@ SE_Mutex::SE_Mutex() {
 void SE_Mutex::init() {
     if (!impl) {
         impl = new Impl;
-        InitializeCriticalSection(&impl->mtx);
     }
 }
 
 SE_Mutex::~SE_Mutex() {
     if (impl) {
-        DeleteCriticalSection(&impl->mtx);
         delete impl;
         impl = nullptr;
     }
@@ -106,15 +101,15 @@ SE_Mutex::~SE_Mutex() {
 
 void SE_Mutex::lock() {
     if (!impl) init();
-    EnterCriticalSection(&impl->mtx);
+    impl->mtx.lock();
 }
 
 void SE_Mutex::unlock() {
     if (!impl) return;
-    LeaveCriticalSection(&impl->mtx);
+    impl->mtx.unlock();
 }
 
 bool SE_Mutex::tryLock() {
     if (!impl) init();
-    return TryEnterCriticalSection(&impl->mtx) != 0;
+    return impl->mtx.try_lock();
 }

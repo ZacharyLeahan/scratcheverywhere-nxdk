@@ -2,8 +2,8 @@
 #define __XGU_H
 
 #include <assert.h>
-#include <pbkit/pbkit.h>
-// Hack until we fix pbkit/outer.h (or stop including it)
+#include <xodk/graphics/gpu.h>
+// The upstream renderer also defines NV2A registers.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmacro-redefined"
 #include "nv2a_regs.h"
@@ -302,10 +302,8 @@ typedef union {
 
 static inline
 uint32_t* push_command(uint32_t* p, uint32_t command, unsigned int parameter_count) {
-    int nparams = parameter_count;
-    assert(nparams > 0);
-    pb_push(p++, command, nparams);
-    return p;
+    assert(parameter_count > 0);
+    return xodk_gpu_header(p, command, parameter_count);
 }
 
 static inline
@@ -763,7 +761,6 @@ typedef enum {
     XGU_MATERIAL_SOURCE_VERTEX_SPECULAR = 2
 } XguMaterialSource;
 
-#define NV097_SET_COLOR_MATERIAL   0x0298
 
 XGU_API
 uint32_t* xgu_set_color_material(uint32_t* p, XguMaterialSource emissive, XguMaterialSource ambient, XguMaterialSource diffuse, XguMaterialSource specular, XguMaterialSource back_emissive, XguMaterialSource back_ambient, XguMaterialSource back_diffuse, XguMaterialSource back_specular) {

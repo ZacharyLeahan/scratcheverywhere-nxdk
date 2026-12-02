@@ -1,178 +1,90 @@
 #include "audio_xbox.hpp"
 #include "audiostack.hpp"
-#include <log.hpp>
-
-#ifdef ENABLE_AUDIO
-#include <windows.h>
-#include <xboxkrnl/xboxkrnl.h>
-
-extern "C" {
-#include <nxaudio.h>
-}
-
+#include <SDL3/SDL.h>
 #include <atomic>
-#include <cstring>
+#include <xodk/audio/apu.h>
 
-static constexpr int NUM_BUFFERS = 2;
-static constexpr int FRAMES_PER_BUFFER = 2048;
-static constexpr uint32_t BUFFER_SIZE_BYTES = FRAMES_PER_BUFFER * sizeof(int16_t) * 2; // Stereo 16-bit PCM = 8192 bytes
+// The DPC only signals completion. Mixing and decoding run on the audio thread.
+struct SoundDevice_XboxAudio::Output {
+#ifdef ENABLE_AUDIO
+    static constexpr int frames = 2048;
+    xodk_audio_voice voice{};
+    alignas(64) int16_t samples[2][frames * 2]{};
+    xodk_audio_buffer buffers[2]{{samples[0], sizeof(samples[0])}, {samples[1], sizeof(samples[1])}};
+    SDL_Semaphore *played = nullptr;
+    SDL_Thread *thread = nullptr;
+    std::atomic<bool> running{false};
+    bool acquired = false;
+    bool created = false;
 
-static nxAudioVoice audioVoice;
-static nxAudioBuffer audioBuffers[NUM_BUFFERS];
-static void *bufferMem[NUM_BUFFERS] = {nullptr, nullptr};
-static int nextBuffer = 0;
-static KSEMAPHORE playSemaphore;
-static HANDLE audioThreadHandle = NULL;
-static DWORD audioThreadId = 0;
-static std::atomic<bool> audioRunning{false};
-
-static void nxaudioCallback(struct nxAudioVoice *voice, void *userContext) {
-    (void)voice;
-    (void)userContext;
-    KeReleaseSemaphore(&playSemaphore, IO_SOUND_INCREMENT, 1, FALSE);
-}
-
-static DWORD WINAPI nxaudioThreadFunc(LPVOID param) {
-    (void)param;
-    LARGE_INTEGER timeout;
-    timeout.QuadPart = -10000000LL; // 1000ms
-
-    while (audioRunning.load(std::memory_order_acquire)) {
-        NTSTATUS status = KeWaitForSingleObject(&playSemaphore, Executive, KernelMode, FALSE, &timeout);
-        if (!audioRunning.load(std::memory_order_acquire)) {
-            break;
-        }
-
-        int currentIdx = nextBuffer;
-
-        if (status == STATUS_TIMEOUT) {
-            std::memset(bufferMem[currentIdx], 0, BUFFER_SIZE_BYTES);
-        } else {
-            Mixer::requestSound(reinterpret_cast<short *>(bufferMem[currentIdx]), FRAMES_PER_BUFFER);
-        }
-
-        __asm__ __volatile__("sfence" ::: "memory");
-        nxAudioBufferInitialize(&audioBuffers[currentIdx], bufferMem[currentIdx], BUFFER_SIZE_BYTES);
-        nxAudioBufferQueue(&audioVoice, &audioBuffers[currentIdx]);
-
-        if (nxAudioVoiceGetState(&audioVoice) != NX_PLAYING) {
-            nxAudioVoiceStart(&audioVoice);
-        }
-
-        nextBuffer = (currentIdx + 1) % NUM_BUFFERS;
+    static void completed(xodk_audio_voice *, void *context) {
+        SDL_SignalSemaphore(static_cast<Output *>(context)->played);
     }
-
-    return 0;
-}
+    static int SDLCALL mix(void *context) {
+        auto &out = *static_cast<Output *>(context);
+        int index = 0;
+        for (;;) {
+            SDL_WaitSemaphore(out.played);
+            if (!out.running.load()) return 0;
+            Mixer::requestSound(out.samples[index], frames);
+            if (xodk_audio_queue_buffer(&out.voice, &out.buffers[index]) != XODK_AUDIO_SUCCESS) return 1;
+            if (xodk_audio_get_voice_state(&out.voice) != XODK_AUDIO_PLAYING)
+                xodk_audio_start_voice(&out.voice);
+            index ^= 1;
+        }
+    }
+    ~Output() {
+        if (created) xodk_audio_set_buffer_callback(&voice, nullptr, nullptr);
+        if (thread) {
+            running.store(false);
+            SDL_SignalSemaphore(played);
+            SDL_WaitThread(thread, nullptr);
+        }
+        if (created) {
+            xodk_audio_stop_voice(&voice);
+            xodk_audio_destroy_voice(&voice);
+        }
+        if (played) SDL_DestroySemaphore(played);
+        if (acquired) xodk_audio_release();
+    }
 #endif
+};
 
 SoundDevice_XboxAudio::SoundDevice_XboxAudio() {
 #ifdef ENABLE_AUDIO
-    nxAudioInitParams initParams = {0};
-    if (!nxAudioInit(&initParams)) {
-        error = "Failed to initialize Xbox audio subsystem.";
-        return;
+    output = new Output;
+    auto &out = *output;
+    auto result = xodk_audio_acquire();
+    out.acquired = result == XODK_AUDIO_SUCCESS;
+    xodk_audio_format format{static_cast<uint32_t>(Mixer::rate), 2, 2, XODK_AUDIO_PCM, XODK_AUDIO_STREAM_2D};
+    if (out.acquired) {
+        result = xodk_audio_create_voice(&out.voice, &format);
+        out.created = result == XODK_AUDIO_SUCCESS;
     }
-
-    nxAudioFormat format = {
-        .sample_rate = Mixer::rate,
-        .channels = 2,
-        .bytes_per_sample = 2,
-        .codec = NX_AUDIO_CODEC_PCM,
-        .type = NX_VOICE_TYPE_2D_STREAM,
-    };
-
-    if (!nxAudioVoiceCreate(&audioVoice, &format)) {
-        error = "Failed to create Xbox audio voice.";
-        nxAudioShutdown();
-        return;
-    }
-
-    nxAudioVoiceSetMasterGain(&audioVoice, 1.0f);
-
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        bufferMem[i] = MmAllocateContiguousMemoryEx(BUFFER_SIZE_BYTES, 0, 0xFFFFFFFF, 0,
-                                                    PAGE_READWRITE | PAGE_WRITECOMBINE);
-        if (!bufferMem[i]) {
-            error = "Failed to allocate contiguous memory for audio buffer.";
-            for (int j = 0; j < i; j++) {
-                if (bufferMem[j]) {
-                    MmFreeContiguousMemory(bufferMem[j]);
-                    bufferMem[j] = nullptr;
-                }
-            }
-            nxAudioVoiceDestroy(&audioVoice);
-            nxAudioShutdown();
-            return;
+    if (out.created) {
+        out.played = SDL_CreateSemaphore(0);
+        if (!out.played) { error = SDL_GetError(); return; }
+        xodk_audio_set_buffer_callback(&out.voice, Output::completed, &out);
+        for (auto &buffer : out.buffers) {
+            result = xodk_audio_queue_buffer(&out.voice, &buffer);
+            if (result != XODK_AUDIO_SUCCESS) break;
         }
-        std::memset(bufferMem[i], 0, BUFFER_SIZE_BYTES);
-        nxAudioBufferInitialize(&audioBuffers[i], bufferMem[i], BUFFER_SIZE_BYTES);
-    }
-
-    KeInitializeSemaphore(&playSemaphore, 0, 32);
-    nxAudioBufferSetCallback(&audioVoice, nxaudioCallback, nullptr);
-
-    nextBuffer = 0;
-
-    // Start with silence and let the audio worker produce the first samples. Mixing here
-    // used to decode sounds synchronously on the runtime thread during backend startup.
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        __asm__ __volatile__("sfence" ::: "memory");
-        nxAudioBufferQueue(&audioVoice, &audioBuffers[i]);
-    }
-
-    audioRunning.store(true, std::memory_order_release);
-
-    audioThreadHandle = CreateThread(NULL, 64 * 1024, nxaudioThreadFunc, nullptr, 0, &audioThreadId);
-    if (!audioThreadHandle) {
-        error = "Failed to create Xbox audio processing thread.";
-        audioRunning.store(false, std::memory_order_release);
-        nxAudioBufferSetCallback(&audioVoice, nullptr, nullptr);
-        nxAudioVoiceStop(&audioVoice);
-        nxAudioVoiceDestroy(&audioVoice);
-        nxAudioShutdown();
-        for (int i = 0; i < NUM_BUFFERS; i++) {
-            if (bufferMem[i]) {
-                MmFreeContiguousMemory(bufferMem[i]);
-                bufferMem[i] = nullptr;
-            }
+        if (result == XODK_AUDIO_SUCCESS) {
+            out.running.store(true);
+            out.thread = SDL_CreateThread(Output::mix, "Scratch audio", &out);
+            if (!out.thread) { error = SDL_GetError(); return; }
+            result = xodk_audio_start_voice(&out.voice);
         }
-        return;
     }
-
-    SetThreadPriority(audioThreadHandle, THREAD_PRIORITY_TIME_CRITICAL);
-
-    nxAudioVoiceStart(&audioVoice);
-    Log::log("Xbox audio backend initialized successfully.");
-    return;
-#endif
+    if (result != XODK_AUDIO_SUCCESS) error = xodk_audio_describe_result(result);
+#else
     error = "Audio is not enabled.";
+#endif
 }
 
 SoundDevice_XboxAudio::~SoundDevice_XboxAudio() {
+    delete output;
 #ifdef ENABLE_AUDIO
-    if (audioRunning.load(std::memory_order_acquire)) {
-        audioRunning.store(false, std::memory_order_release);
-        KeReleaseSemaphore(&playSemaphore, IO_SOUND_INCREMENT, 1, FALSE);
-        if (audioThreadHandle) {
-            WaitForSingleObject(audioThreadHandle, INFINITE);
-            CloseHandle(audioThreadHandle);
-            audioThreadHandle = NULL;
-        }
-    }
-
-    nxAudioBufferSetCallback(&audioVoice, nullptr, nullptr);
-    nxAudioVoiceStop(&audioVoice);
-    nxAudioVoiceDestroy(&audioVoice);
-    nxAudioShutdown();
-
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        if (bufferMem[i]) {
-            MmFreeContiguousMemory(bufferMem[i]);
-            bufferMem[i] = nullptr;
-        }
-    }
-
     Mixer::cleanupAudio();
 #endif
 }

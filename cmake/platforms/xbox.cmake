@@ -1,6 +1,5 @@
 set(SE_DEFAULT_OUTPUT_NAME "scratch-xbox")
 
-# Apparently setting these flags like this makes both xemu and real hardware work...
 # Only the direct hardware backend is supported. Migrate existing build caches.
 if(SE_RENDERER STREQUAL "nv2a")
     message(STATUS "Renaming cached Xbox renderer nv2a -> xbox")
@@ -38,7 +37,7 @@ set(SE_HAS_THREADS ON)
 # While the runtime already adds any compatible project.sb/sb2/sb3 file into the executable,
 # you can set this flag to ON if you want to place whatever projects you have in the romfs
 # folder into the ISO image. This is helpful if you have a buggy Xemu FTP implementation.
-set(COPY_PROJECTS_TO_XBOX OFF)
+option(COPY_PROJECTS_TO_XBOX "Include romfs Scratch projects on the Xbox disc" OFF)
 
 set(SE_PLATFORM_DEFINITIONS "__XBOX__")
 set(SE_PLATFORM "xbox")
@@ -142,8 +141,6 @@ endif()
 if(SE_XBOX_TRACE_RENDERER)
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/renderer_xbox.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/renderers/xbox/image_xbox.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/sdl3/window_sdl3.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/windowing/xbox/window_xbox.cpp"
@@ -211,57 +208,8 @@ if(SE_NV2A_PROFILE)
     )
 endif()
 
-include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/platforms/xbox)
-include_directories(
-    ${NXDK_DIR}/lib/net/lwip/src/include
-    ${NXDK_DIR}/lib/net/nforceif/include
-    ${NXDK_DIR}/lib/net/nvnetdrv
-)
-
-set(HAVE_ARPA_INET_H 1 CACHE INTERNAL "Forced for NXDK")
-set(HAVE_NETINET_IN_H 1 CACHE INTERNAL "Forced for NXDK")
-
-add_compile_options(-Wno-error -Wno-pedantic)
-
-add_compile_options(
-    $<$<COMPILE_LANGUAGE:CXX>:-include>
-    $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/include/platforms/xbox/xbox_iostream_injector.hpp>
-    $<$<COMPILE_LANGUAGE:C>:-std=gnu99>
-    $<$<COMPILE_LANGUAGE:C>:-U_MSC_VER>
-    -march=pentium3
-    -mtune=pentium3
-    -D__XBOX__
-    -DSE_NO_OPENGL
-    -DSTBI_NO_SIMD
-    -DHAVE_UNISTD_H
-    -DHAVE_DIRENT_H
-    -DHAVE_UTIME_H
-    -DHAVE_FCNTL_H
-    -DHAVE_IO_H
-    -DUSE_LWIPSOCK
-    -DLWIP_POSIX_SOCKETS_IO_NAMES=0
-    -DLWIP_TIMEVAL_PRIVATE=0
-    -DMINIZ_NO_TIME=1
-    -Drestrict=__restrict
-    -DXBOXRT_RESTRICT=__restrict
-    -Dalloca=__builtin_alloca
-    -Dftello=ftell
-    -Dfseeko=fseek
-    -DUNLEN=256
-    -fms-extensions
-
-    # Miscellaneous Xbox performance tuning
-    -O1                  # Baseline optimizations, further ones are below
-    -fomit-frame-pointer # Frees up the EBP register
-    -msse                # Enable SSE instructions
-    -mfpmath=sse         # Use SSE for floating point math instead of x87 FPU
-    -fno-math-errno      # Tells the compiler math functions won't set errno (allows better vectorization)
-
-    # Aligning loops and functions to the CPU's cache line boundary
-    -falign-functions=16
-    -falign-loops=16
-)
-
+add_compile_definitions(__XBOX__ SE_NO_OPENGL STBI_NO_SIMD MINIZ_NO_TIME=1)
+add_compile_options(-fno-math-errno)
 # These will run with -O3 optimizations.
 file(GLOB_RECURSE SE_MAX_OPTIMIZE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/source/filesystem.cpp"
@@ -294,74 +242,54 @@ set_source_files_properties(${SE_OPTIMIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-
 set_source_files_properties(${SE_BASIC_OPTIMIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
 
 macro(package_platform)
+    get_filename_component(xodk_llvm_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     if(SE_XBOX_DEBUG_SYMBOLS)
-        target_compile_options(scratch-everywhere PRIVATE -g -gdwarf-4)
-        target_link_options(scratch-everywhere PRIVATE -debug:dwarf -opt:ref -opt:icf)
-        find_program(SE_XBOX_OBJCOPY NAMES i386-elf-objcopy i686-elf-objcopy
-            x86_64-elf-objcopy gobjcopy objcopy
-            HINTS /opt/homebrew/opt/binutils/bin /usr/local/opt/binutils/bin REQUIRED)
+        find_program(XODK_GNU_OBJCOPY NAMES gobjcopy objcopy HINTS /opt/homebrew/opt/binutils/bin REQUIRED)
         add_custom_command(TARGET scratch-everywhere POST_BUILD
-            COMMAND "${SE_XBOX_OBJCOPY}" -O elf32-i386
-            "$<TARGET_FILE:scratch-everywhere>" "${CMAKE_CURRENT_BINARY_DIR}/scratch-xbox-symbols.elf"
-            COMMAND "${SE_XBOX_OBJCOPY}" --strip-debug "$<TARGET_FILE:scratch-everywhere>"
-            COMMENT "Saving xemu/GDB guest symbols"
-        )
+            COMMAND "${XODK_GNU_OBJCOPY}" -O elf32-i386 "$<TARGET_FILE:scratch-everywhere>" "${CMAKE_CURRENT_BINARY_DIR}/scratch-xbox-symbols.elf"
+            VERBATIM)
     endif()
-    target_link_libraries(scratch-everywhere PUBLIC
-        ${NXDK_DIR}/lib/libnxdk_automount_d.lib
-        ${NXDK_DIR}/lib/libnxdk_net.lib
-    )
-    target_link_options(scratch-everywhere PRIVATE 
-        "-safeseh:no"                  # REQUIRED FOR BUNDLE
-        "-include:_automount_d_drive"  # TODO: Do we even need D: anymore if automount is on?
-        "-stack:524288"                # 512 KB main thread stack reserve (prevents 64 KB default overflow)
-    )
-
-    find_program(CXBE_BIN cxbe PATHS "${NXDK_DIR}/bin" "${NXDK_DIR}/tools/cxbe" "$ENV{NXDK_DIR}/bin" "$ENV{NXDK_DIR}/tools/cxbe")
-    if(NOT CXBE_BIN)
-        set(CXBE_BIN "${NXDK_DIR}/bin/cxbe")
-    endif()
-
+    foreach(lib xodk c++ c++abi unwind c clang_rt.builtins)
+        target_link_libraries(scratch-everywhere PRIVATE "${XODK_DIR}/lib/lib${lib}.a")
+    endforeach()
+    target_link_options(scratch-everywhere PRIVATE -safeseh:no)
+    set_target_properties(scratch-everywhere PROPERTIES SUFFIX ".exe")
     add_custom_command(TARGET scratch-everywhere POST_BUILD
-        COMMAND ${CXBE_BIN}
-        -OUT:${CMAKE_CURRENT_BINARY_DIR}/default.xbe
-        -TITLE:"${SE_APP_NAME}"
-        $<TARGET_FILE:scratch-everywhere>
-        COMMENT "Making default.xbe"
-    )
-
+        COMMAND "${Python3_EXECUTABLE}" "${XODK_DIR}/bin/check_kernel_imports.py" "${xodk_llvm_bin}/llvm-readobj" "$<TARGET_FILE:scratch-everywhere>"
+        COMMAND "${Python3_EXECUTABLE}" "${XODK_DIR}/bin/compact_unwind_tables.py" "$<TARGET_FILE:scratch-everywhere>"
+        COMMAND "${xodk_llvm_bin}/llvm-objcopy" --strip-debug "$<TARGET_FILE:scratch-everywhere>" "${CMAKE_CURRENT_BINARY_DIR}/scratch-stripped.exe"
+        COMMAND "${XODK_HOST_TOOLS}/cxbe" "-OUT:${CMAKE_CURRENT_BINARY_DIR}/default.xbe" "-TITLE:${SE_APP_NAME}" "${CMAKE_CURRENT_BINARY_DIR}/scratch-stripped.exe"
+        VERBATIM)
     if(SE_XBOX_ALLOW_EXPANDED_RAM)
-        find_program(SE_XBOX_PYTHON NAMES python3 python REQUIRED)
         add_custom_command(TARGET scratch-everywhere POST_BUILD
-            COMMAND "${SE_XBOX_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xbox/configure-xbox-memory.py"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/xbox/configure-xbox-memory.py"
             "${CMAKE_CURRENT_BINARY_DIR}/default.xbe"
             COMMENT "Allowing expanded Xbox RAM"
         )
     endif()
 
-    find_program(EXTRACT_XISO_BIN extract-xiso PATHS "${NXDK_DIR}/bin" "${NXDK_DIR}/tools/extract-xiso/build" "$ENV{NXDK_DIR}/bin" "$ENV{NXDK_DIR}/tools/extract-xiso/build")
-    if(EXTRACT_XISO_BIN)
+    add_custom_command(TARGET scratch-everywhere POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/default.xbe" "${CMAKE_CURRENT_BINARY_DIR}/iso_root/default.xbe"
+        COMMENT "Preparing ISO root directory..."
+    )
+    file(GLOB disc_projects CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/romfs/*.sb" "${CMAKE_CURRENT_SOURCE_DIR}/romfs/*.sb2" "${CMAKE_CURRENT_SOURCE_DIR}/romfs/*.sb3")
+    if(COPY_PROJECTS_TO_XBOX AND disc_projects)
         add_custom_command(TARGET scratch-everywhere POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
-            COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/default.xbe" "${CMAKE_CURRENT_BINARY_DIR}/iso_root/default.xbe"
-            COMMENT "Preparing ISO root directory..."
-        )
-        if(COPY_PROJECTS_TO_XBOX)
-            add_custom_command(TARGET scratch-everywhere POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/romfs/*.sb*" "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
-                COMMENT "Copying projects in romfs to ISO..."
-            )
-        endif()
-        add_custom_command(TARGET scratch-everywhere POST_BUILD
-            COMMAND "${EXTRACT_XISO_BIN}" -c "${CMAKE_CURRENT_BINARY_DIR}/iso_root" "${CMAKE_CURRENT_BINARY_DIR}/scratch-xbox.iso"
-            COMMENT "Building scratch-xbox.iso"
-        )
-        add_custom_command(TARGET scratch-everywhere POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E remove_directory "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
-            COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_CURRENT_BINARY_DIR}/scratch-xbox.exe"
-            COMMENT "Cleaning up"
+            COMMAND "${CMAKE_COMMAND}" -E copy ${disc_projects} "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
+            COMMENT "Copying projects in romfs to ISO..."
         )
     endif()
+    add_custom_command(TARGET scratch-everywhere POST_BUILD
+        COMMAND "${XODK_HOST_TOOLS}/extract-xiso" -c "${CMAKE_CURRENT_BINARY_DIR}/iso_root" "${CMAKE_CURRENT_BINARY_DIR}/scratch-xbox.iso"
+        COMMENT "Building scratch-xbox.iso"
+    )
+    add_custom_command(TARGET scratch-everywhere POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E remove_directory "${CMAKE_CURRENT_BINARY_DIR}/iso_root"
+
+        COMMENT "Cleaning up"
+    )
 endmacro()
 
 option(SE_XBOX_PROFILE_FRAMES "Log aggregated frame timing every 120 rendered frames" OFF)
@@ -371,6 +299,12 @@ if(SE_XBOX_PROFILE_FRAMES)
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/bytecode_executor.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/executor/BlockExecutorThreads.cpp"
         APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_PROFILE_FRAMES)
+endif()
+
+option(SE_XBOX_TRACE_JIT_EXEC "Log execution counters for every completed Scratch thread" OFF)
+if(SE_XBOX_TRACE_JIT_EXEC)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/runtime/bytecode_executor.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS SE_XBOX_TRACE_JIT_EXEC)
 endif()
 
 option(SE_XBOX_PROFILE_THREADS "Include detailed thread/native costs in frame profiles" OFF)

@@ -26,9 +26,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <hal/video.h>
-#include <windows.h>
-#include <xboxkrnl/xboxkrnl.h>
+#include <xodk/graphics/video.h>
 
 #undef min
 #undef max
@@ -58,7 +56,7 @@ struct NV2AProf {
     uint32_t draws = 0, verts = 0, binds = 0, frames = 0;
 };
 static NV2AProf s_prof;
-// Bypasses the NXDK's broken std::to_string(double) implementation
+// Format milliseconds with three decimal places.
 auto formatMs = [](double timeMs) -> std::string {
     int ms = static_cast<int>(timeMs);
     int us = static_cast<int>((timeMs - ms) * 1000.0);
@@ -76,15 +74,16 @@ static inline void nv2a_cache_flush() {
 #ifdef __XBOX__
     NV2A_PROF(const uint64_t t0 = nv2aTsc());
     __asm__ __volatile__("sfence" ::: "memory");
-    VIDEOREG(NV_PFB_WC_CACHE) |= NV_PFB_WC_CACHE_FLUSH_TRIGGER;
-    while (VIDEOREG(NV_PFB_WC_CACHE) & NV_PFB_WC_CACHE_FLUSH_IN_PROGRESS) {
+    auto &wcCache = *reinterpret_cast<volatile uint32_t *>(0xfd000000u + NV_PFB_WC_CACHE);
+    wcCache |= NV_PFB_WC_CACHE_FLUSH_TRIGGER;
+    while (wcCache & NV_PFB_WC_CACHE_FLUSH_IN_PROGRESS) {
         __asm__ __volatile__("pause");
     }
     NV2A_PROF(s_prof.flush += nv2aTsc() - t0);
 #endif
 }
 
-extern "C" unsigned int pb_ColorFmt;
+
 
 static inline uint32_t npot2pot(uint32_t num) {
     if (num <= 1) return 1;
@@ -95,59 +94,30 @@ static Renderer_Xbox::VideoDisplaySettings s_nv2aVideoSettings = {
     640, 480, 32, 60, false, false, false, false, 0.04f, 0};
 static bool s_videoInitialized = false;
 
-static uint32_t mapSmcToAvPack(uint32_t smcVal) {
-    switch (smcVal & 0x07) {
-    case 0x00:
-        return AV_PACK_SCART;
-    case 0x01:
-        return AV_PACK_HDTV;
-    case 0x02:
-        return AV_PACK_VGA;
-    case 0x03:
-        return AV_PACK_RFU;
-    case 0x04:
-        return AV_PACK_SVIDEO;
-    case 0x06:
-        return AV_PACK_STANDARD;
-    case 0x07:
-        return AV_PACK_NONE;
-    default:
-        return AV_PACK_NONE;
-    }
-}
 
 void Renderer_Xbox::initVideo() {
     if (s_videoInitialized) return;
     s_videoInitialized = true;
 
 #ifdef __XBOX__
-    ULONG encoderSettings = XVideoGetEncoderSettings();
-    bool isWidescreen = (encoderSettings & VENC_MODE_WIDESCREEN) != 0;
-    bool supports720p = (encoderSettings & VENC_MODE_720P) != 0;
-    bool supports480p = (encoderSettings & VENC_MODE_480P) != 0;
-    bool supports1080i = (encoderSettings & VENC_MODE_1080I) != 0;
+    const uint32_t encoderSettings = xodk_video_get_encoder_settings();
+    bool isWidescreen = (encoderSettings & XODK_VIDEO_ENCODER_WIDESCREEN) != 0;
+    bool supports720p = (encoderSettings & XODK_VIDEO_ENCODER_720P) != 0;
+    bool supports480p = (encoderSettings & XODK_VIDEO_ENCODER_480P) != 0;
+    bool supports1080i = (encoderSettings & XODK_VIDEO_ENCODER_1080I) != 0;
 
     s_nv2aVideoSettings.isWidescreen = isWidescreen;
     s_nv2aVideoSettings.supports720p = supports720p;
     s_nv2aVideoSettings.supports480p = supports480p;
     s_nv2aVideoSettings.supports1080i = supports1080i;
 
-    ULONG smcAvPack = 0;
-    NTSTATUS smbStatus = HalReadSMBusValue(0x20, 0x04, FALSE, &smcAvPack);
-    uint32_t resolvedPack = AV_PACK_NONE;
-    if (NT_SUCCESS(smbStatus)) {
-        resolvedPack = mapSmcToAvPack(smcAvPack);
-    }
-    if (resolvedPack == AV_PACK_NONE) {
-        resolvedPack = static_cast<uint32_t>(encoderSettings & VIDEO_ADAPTER_MASK);
-    }
-    s_nv2aVideoSettings.avPackType = resolvedPack;
+    s_nv2aVideoSettings.avPackType = xodk_video_get_av_pack();
 
     bool can720p = false;
     if (supports720p && (s_nv2aVideoSettings.avPackType == AV_PACK_HDTV || s_nv2aVideoSettings.avPackType == AV_PACK_VGA)) {
-        VIDEO_MODE testMode;
-        void *p = NULL;
-        while (XVideoListModes(&testMode, 32, 60, &p)) {
+        xodk_video_mode testMode;
+        xodk_video_mode_list_position position{};
+        while (xodk_video_next_mode(&position, 32, 60, &testMode)) {
             if (testMode.width == 1280 && testMode.height == 720) {
                 can720p = true;
                 break;
@@ -306,11 +276,11 @@ bool Renderer_Xbox::isPenTargetActive() {
 void Renderer_Xbox::getVideoMode(int &width, int &height, int &bpp, int &refresh) {
     initVideo();
 #ifdef __XBOX__
-    VIDEO_MODE currentMode = XVideoGetMode();
+    xodk_video_mode currentMode = xodk_video_get_mode();
     width = currentMode.width > 0 ? currentMode.width : s_nv2aVideoSettings.width;
     height = currentMode.height > 0 ? currentMode.height : s_nv2aVideoSettings.height;
-    bpp = currentMode.bpp > 0 ? currentMode.bpp : s_nv2aVideoSettings.bpp;
-    refresh = currentMode.refresh > 0 ? currentMode.refresh : s_nv2aVideoSettings.refresh;
+    bpp = currentMode.bits_per_pixel > 0 ? currentMode.bits_per_pixel : s_nv2aVideoSettings.bpp;
+    refresh = currentMode.refresh_hz > 0 ? currentMode.refresh_hz : s_nv2aVideoSettings.refresh;
 #else
     width = s_nv2aVideoSettings.width;
     height = s_nv2aVideoSettings.height;
@@ -321,24 +291,24 @@ void Renderer_Xbox::getVideoMode(int &width, int &height, int &bpp, int &refresh
 
 // Combiner helpers for NV2A registers
 static inline void combinerInit() {
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_SHADER_OTHER_STAGE_INPUT,
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_SHADER_OTHER_STAGE_INPUT,
                  XGU_MASK(NV097_SET_SHADER_OTHER_STAGE_INPUT_STAGE1, 0) |
                      XGU_MASK(NV097_SET_SHADER_OTHER_STAGE_INPUT_STAGE2, 0) |
                      XGU_MASK(NV097_SET_SHADER_OTHER_STAGE_INPUT_STAGE3, 0));
-    p = pb_push1(p, NV097_SET_SHADER_STAGE_PROGRAM,
+    p = xodk_gpu_method(p, NV097_SET_SHADER_STAGE_PROGRAM,
                  XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE0, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_PROGRAM_NONE) |
                      XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE1, NV097_SET_SHADER_STAGE_PROGRAM_STAGE1_PROGRAM_NONE) |
                      XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE2, NV097_SET_SHADER_STAGE_PROGRAM_STAGE2_PROGRAM_NONE) |
                      XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE3, NV097_SET_SHADER_STAGE_PROGRAM_STAGE3_PROGRAM_NONE));
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_MAP, 0x1) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_MAP, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_MAP, 0x0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_AB_DST, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_SUM_DST, 0x0) |
@@ -347,36 +317,36 @@ static inline void combinerInit() {
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_MAP, 0x1) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_MAP, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_MAP, 0x0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_AB_DST, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_SUM_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_MUX_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_CONTROL,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_CONTROL,
                  XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR0, NV097_SET_COMBINER_CONTROL_FACTOR0_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR1, NV097_SET_COMBINER_CONTROL_FACTOR1_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_ITERATION_COUNT, 1));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_B_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_B_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_B_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_C_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_C_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_INVERSE, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP, 0));
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 static bool s_activePremultiply = false;
@@ -389,17 +359,17 @@ static bool s_activeFlatColor = false;  // wanted by the current blend mode
 static bool s_appliedFlatColor = false; // flavour baked into the combiner currently loaded on the GPU
 
 static inline void unlitCombinerApply() {
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
-    p = pb_push1(p, NV097_SET_SHADER_STAGE_PROGRAM, 0);
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
+    p = xodk_gpu_method(p, NV097_SET_SHADER_STAGE_PROGRAM, 0);
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_MAP, 0x1) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_MAP, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_MAP, 0x0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_AB_DST, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_SUM_DST, 0x0) |
@@ -408,25 +378,25 @@ static inline void unlitCombinerApply() {
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_MAP, 0x1) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_MAP, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_MAP, 0x0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_AB_DST, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_SUM_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_MUX_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_CONTROL,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_CONTROL,
                  XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR0, NV097_SET_COMBINER_CONTROL_FACTOR0_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR1, NV097_SET_COMBINER_CONTROL_FACTOR1_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_ITERATION_COUNT, 1));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_SOURCE, s_activePremultiply ? 0x4 : 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_ALPHA, s_activePremultiply ? 1 : 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_INVERSE, 0) |
@@ -440,12 +410,12 @@ static inline void unlitCombinerApply() {
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_ALPHA, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_INVERSE, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP, 0));
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 #ifdef SE_XBOX_NV2A_HYBRID_HUE
@@ -453,9 +423,9 @@ static inline void unlitCombinerApply() {
 #endif
 
 static inline void textureCombinerApply() {
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
-    p = pb_push1(p, NV097_SET_SHADER_STAGE_PROGRAM, XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE0, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_2D_PROJECTIVE));
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
+    p = xodk_gpu_method(p, NV097_SET_SHADER_STAGE_PROGRAM, XGU_MASK(NV097_SET_SHADER_STAGE_PROGRAM_STAGE0, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_2D_PROJECTIVE));
 
     // Normal:  rgb = tex.rgb * V0.rgb          (A = texture0, B = diffuse)
     // Flat:    rgb = V0.rgb * 1                (A = diffuse,  B = constant 1 via "invert zero", as in unlitCombinerApply)
@@ -466,20 +436,20 @@ static inline void textureCombinerApply() {
     const int brightness = s_activeFlatColor ? 0 : s_textureBrightness;
     s_appliedBrightness = s_textureBrightness;
     const uint32_t offset = static_cast<uint32_t>(std::lround(std::abs(brightness) * 2.55f));
-    p = pb_push1(p, NV097_SET_COMBINER_FACTOR0, offset | (offset << 8) | (offset << 16));
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_FACTOR0, offset | (offset << 8) | (offset << 16));
 
     // RGB = clamp(texture * vertex + brightness, 0, 1), then the final combiner
     // multiplies by alpha. Adding after blending cannot clamp translucent RGB correctly.
     const uint32_t brightnessSource = brightness ? 0x1 : 0x0; // constant colour 0
     const uint32_t brightnessMap = brightness < 0 ? 0x7 : 0x6; // signed negate / identity
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_ICW + 0 * 4,
         XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_SOURCE, colorA) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_MAP, 0x6) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_SOURCE, colorBSource) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_MAP, colorBMap) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_SOURCE, brightnessSource) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_MAP, brightnessMap) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_D_MAP, 0x1));
 
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_OCW + 0 * 4,
         XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_AB_DST, 0x0) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DST, 0x0) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_SUM_DST, 0x4) |
@@ -488,25 +458,25 @@ static inline void textureCombinerApply() {
         XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE, 0) |
         XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_ICW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_SOURCE, 0x8) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_A_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_B_MAP, 0x6) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_C_MAP, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_ALPHA_ICW_D_MAP, 0x0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_ALPHA_OCW + 0 * 4,
                  XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_AB_DST, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_SUM_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_MUX_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_ALPHA_OCW_OP, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_CONTROL,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_CONTROL,
                  XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR0, NV097_SET_COMBINER_CONTROL_FACTOR0_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_FACTOR1, NV097_SET_COMBINER_CONTROL_FACTOR1_SAME_FACTOR_ALL) |
                      XGU_MASK(NV097_SET_COMBINER_CONTROL_ITERATION_COUNT, 1));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_SOURCE, s_activePremultiply ? 0x4 : 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_ALPHA, s_activePremultiply ? 1 : 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_INVERSE, 0) |
@@ -520,18 +490,18 @@ static inline void textureCombinerApply() {
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_ALPHA, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_INVERSE, 0));
 
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_E_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_SOURCE, 0x0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_ALPHA, 0) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_F_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_SOURCE, 0x4) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_ALPHA, 1) | XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_INVERSE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP, 0));
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 // Pen & RenderTarget State
 static NV2ATexture s_penTexture;
 static bool s_hasPenTexture = false;
-static s_CtxDma s_penDmaCtx;
+static xodk_gpu_dma_object s_penDmaCtx;
 static float s_penScaleY = 1.0f;
 static std::vector<NV2AVertex> s_penVerts;
 static bool s_lastCapValid = false;
@@ -546,8 +516,8 @@ static void updateViewportOverscan() {
     float ratio = s_nv2aVideoSettings.overscanRatio;
     int width = 0, height = 0;
 #ifdef __XBOX__
-    width = pb_back_buffer_width();
-    height = pb_back_buffer_height();
+    width = xodk_gpu_get_framebuffer_width();
+    height = xodk_gpu_get_framebuffer_height();
 #endif
     if (width <= 0) width = s_nv2aVideoSettings.width;
     if (height <= 0) height = s_nv2aVideoSettings.height;
@@ -632,23 +602,23 @@ Renderer_Xbox::Renderer_Xbox() {
     }
 
 #ifdef __XBOX__
-    pb_size(1024 * 1024);
-    pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8, false);
+    xodk_gpu_set_push_buffer_size(1024 * 1024);
+    xodk_gpu_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8);
 
-    int pb_res = pb_init();
-    if (pb_res < 0 && pb_res != -8) {
-        error = "pb_init failed: " + std::to_string(pb_res);
+    const auto initResult = xodk_gpu_initialize();
+    if (initResult != XODK_GPU_INITIALIZE_SUCCESS && initResult != XODK_GPU_INITIALIZE_ALREADY_RUNNING) {
+        error = xodk_gpu_describe_initialize_result(initResult);
         return;
     }
 
-    XVideoSetVideoEnable(true);
-    pb_show_front_screen();
-    pb_target_back_buffer();
+    xodk_video_set_output_enabled(true);
+    xodk_gpu_show_front_buffer();
+    xodk_gpu_target_back_buffer();
 
     // Allocate vertex ring buffer in write-combined memory (3MB triple-buffered)
-    s_vertexArena = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(VERTEX_ARENA_SIZE, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+    s_vertexArena = static_cast<uint8_t *>(xodk_gpu_allocate_memory(VERTEX_ARENA_SIZE, 64));
     if (s_vertexArena) {
-        s_vertexArenaPhys = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(MmGetPhysicalAddress(s_vertexArena)));
+        s_vertexArenaPhys = static_cast<uint32_t>(xodk_gpu_physical_address_of(s_vertexArena));
     } else {
         s_vertexArenaPhys = 0;
     }
@@ -662,7 +632,7 @@ Renderer_Xbox::Renderer_Xbox() {
         0.0f, 0.0f, 1.0f, 0.0f,
         0.0f, 0.0f, 0.0f, 1.0f};
 
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_blend_enable(p, true);
     p = xgu_set_depth_test_enable(p, false);
     p = xgu_set_dither_enable(p, false);
@@ -677,50 +647,50 @@ Renderer_Xbox::Renderer_Xbox() {
     p = xgu_set_composite_matrix(p, m_identity);
     p = xgu_set_viewport_offset(p, 0.0f, 0.0f, 0.0f, 0.0f);
     p = xgu_set_viewport_scale(p, 1.0f, 1.0f, 1.0f, 1.0f);
-    p = xgu_set_scissor_rect(p, false, 0, 0, pb_back_buffer_width(), pb_back_buffer_height());
-    pb_end(p);
+    p = xgu_set_scissor_rect(p, false, 0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height());
+    xodk_gpu_end_push(p);
 
     for (int i = 0; i < 4; i++) {
-        p = pb_begin();
+        p = xodk_gpu_begin_push();
         p = xgu_set_texgen_s(p, i, XGU_TEXGEN_DISABLE);
         p = xgu_set_texgen_t(p, i, XGU_TEXGEN_DISABLE);
         p = xgu_set_texgen_r(p, i, XGU_TEXGEN_DISABLE);
         p = xgu_set_texgen_q(p, i, XGU_TEXGEN_DISABLE);
         p = xgu_set_texture_matrix_enable(p, i, false);
         p = xgu_set_texture_matrix(p, i, m_identity);
-        pb_end(p);
+        xodk_gpu_end_push(p);
     }
 
     for (int i = 0; i < 4; i++) {
-        p = pb_begin();
+        p = xodk_gpu_begin_push();
         p = xgu_set_model_view_matrix(p, i, m_identity);
         p = xgu_set_inverse_model_view_matrix(p, i, m_identity);
-        pb_end(p);
+        xodk_gpu_end_push(p);
     }
 
-    p = pb_begin();
+    p = xodk_gpu_begin_push();
     p = push_command(p, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
     for (int i = 0; i < 16; i++) {
         p = push_parameter(p, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F);
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 
     combinerInit();
     unlitCombinerApply();
 
     // Create DMA channel for off-screen pen rendering (channel 3)
-    pb_create_dma_ctx(3, DMA_CLASS_3D, 0, MAXRAM, &s_penDmaCtx);
-    pb_bind_channel(&s_penDmaCtx);
+    s_penDmaCtx = xodk_gpu_create_dma_object(3, XODK_GPU_DMA_CLASS_3D, 0, XODK_GPU_ALL_MEMORY_LIMIT);
+    xodk_gpu_bind_object(&s_penDmaCtx);
 
     applyVideoSettings();
 
-    uint32_t *pInit = pb_begin();
-    pInit = pb_push1(pInit, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
-    pb_end(pInit);
-    while (pb_busy()) {
+    uint32_t *pInit = xodk_gpu_begin_push();
+    pInit = xodk_gpu_method(pInit, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+    xodk_gpu_end_push(pInit);
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 
     Log::log("Renderer_Xbox hardware initialized: " + std::to_string(windowWidth) + "x" + std::to_string(windowHeight));
 #endif
@@ -737,11 +707,11 @@ Renderer_Xbox::~Renderer_Xbox() {
 #ifdef __XBOX__
     flushRetiredTextures(true);
     if (s_vertexArena) {
-        MmFreeContiguousMemory(s_vertexArena);
+        xodk_gpu_free_memory(s_vertexArena);
         s_vertexArena = nullptr;
         s_vertexArenaPhys = 0;
     }
-    pb_kill();
+    xodk_gpu_shutdown();
 #endif
 
     if (window) {
@@ -763,7 +733,7 @@ static std::vector<NV2ATexture *> s_retiredTextures;
 static void freeTextureStorage(NV2ATexture *t) {
 #ifdef __XBOX__
     if (t->data) {
-        MmFreeContiguousMemory(t->data);
+        xodk_gpu_free_memory(t->data);
         t->data = nullptr;
     }
 #endif
@@ -776,13 +746,13 @@ static void flushRetiredTextures(bool syncGpu) {
 #ifdef __XBOX__
     if (syncGpu) {
 
-        uint32_t *p = pb_begin();
-        p = pb_push1(p, NV097_WAIT_FOR_IDLE, 0);
-        pb_end(p);
-        while (pb_busy()) {
+        uint32_t *p = xodk_gpu_begin_push();
+        p = xodk_gpu_method(p, NV097_WAIT_FOR_IDLE, 0);
+        xodk_gpu_end_push(p);
+        while (xodk_gpu_is_busy()) {
             __asm__ __volatile__("pause");
         }
-        pb_wait_until_gr_not_busy();
+        xodk_gpu_wait_for_idle();
     }
 #else
     (void)syncGpu;
@@ -837,24 +807,24 @@ NV2ATexture *Renderer_Xbox::createTexture(int width, int height, uint32_t format
 
 #ifdef __XBOX__
 
-    tex->data = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(tex->allocationSize, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+    tex->data = static_cast<uint8_t *>(xodk_gpu_allocate_memory(tex->allocationSize, 64));
     if (!tex->data && !s_retiredTextures.empty()) {
         flushRetiredTextures(true); // reclaim memory held by deferred frees
-        tex->data = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(tex->allocationSize, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+        tex->data = static_cast<uint8_t *>(xodk_gpu_allocate_memory(tex->allocationSize, 64));
     }
     if (!tex->data) {
         // Eviction belongs at the image-level caller: this allocator cannot know whether
         // its source pixels belong to an image being evicted. Retired GPU textures are safe
         // to reclaim here, so retry that path without touching CPU-side costume ownership.
         flushRetiredTextures(true);
-        tex->data = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(tex->allocationSize, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+        tex->data = static_cast<uint8_t *>(xodk_gpu_allocate_memory(tex->allocationSize, 64));
     }
     if (!tex->data) {
         delete tex;
         return nullptr;
     }
 
-    tex->dataPhysicalAddress = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(MmGetPhysicalAddress(tex->data)));
+    tex->dataPhysicalAddress = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(xodk_gpu_physical_address_of(tex->data)));
     if (clearStorage) {
 
         memset(tex->data, 0, tex->allocationSize);
@@ -957,9 +927,9 @@ void Renderer_Xbox::commitTextureUpload(NV2ATexture *texture) {
     // Only refresh an already-bound allocation; a later bind handles others.
     // This does not make it safe to overwrite memory used by queued draws.
     if (s_activeTexture == texture) {
-        uint32_t *p = pb_begin();
+        uint32_t *p = xodk_gpu_begin_push();
         p = xgu_set_texture_offset(p, 0, texture->dataPhysicalAddress);
-        pb_end(p);
+        xodk_gpu_end_push(p);
     }
 #endif
 }
@@ -983,7 +953,7 @@ void Renderer_Xbox::bindTexture(const NV2ATexture *texture, NV2AScaleMode scaleM
 
     if (s_activeTexture != texture || s_activeScaleMode != scaleMode || s_activeWrap != wrap) {
         NV2A_PROF(++s_prof.binds);
-        uint32_t *p = pb_begin();
+        uint32_t *p = xodk_gpu_begin_push();
         p = xgu_set_texture_offset(p, 0, texture->dataPhysicalAddress);
         p = xgu_set_texture_format(p, 0, 2, false, XGU_SOURCE_COLOR, 2,
                                    static_cast<XguTexFormatColor>(texture->format), 1,
@@ -1016,7 +986,7 @@ void Renderer_Xbox::bindTexture(const NV2ATexture *texture, NV2AScaleMode scaleM
                                    filterMin, filterMag, false, false, false, false);
         XguTextureAddress addr = wrap ? XGU_WRAP : XGU_CLAMP_TO_EDGE;
         p = xgu_set_texture_address(p, 0, addr, false, addr, false, addr, false, false);
-        pb_end(p);
+        xodk_gpu_end_push(p);
         s_activeTexture = texture;
         s_activeScaleMode = scaleMode;
         s_activeWrap = wrap;
@@ -1068,8 +1038,8 @@ void Renderer_Xbox::setBlendMode(NV2ABlendMode mode) {
         break;
     }
 
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0,
                  XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_SOURCE, s_activePremultiply ? 0x4 : 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_ALPHA, s_activePremultiply ? 1 : 0) |
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_A_INVERSE, 0) |
@@ -1084,7 +1054,7 @@ void Renderer_Xbox::setBlendMode(NV2ABlendMode mode) {
                      XGU_MASK(NV097_SET_COMBINER_SPECULAR_FOG_CW0_D_INVERSE, 0));
     p = xgu_set_blend_func_sfactor(p, sfactor);
     p = xgu_set_blend_func_dfactor(p, dfactor);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 
     // Callers bind the texture first and pick the blend mode second, so the combiner flavour may have to change now.
     if (s_activeShader == 1 && s_appliedFlatColor != s_activeFlatColor) {
@@ -1131,10 +1101,10 @@ void Renderer_Xbox::drawHueQuad(const NV2ATexture *texture, NV2AScaleMode scaleM
         }
     }
     auto blend = [](bool additive) {
-        uint32_t *p = pb_begin();
+        uint32_t *p = xodk_gpu_begin_push();
         p = xgu_set_blend_func_sfactor(p, XGU_FACTOR_ONE);
         p = xgu_set_blend_func_dfactor(p, additive ? XGU_FACTOR_ONE : XGU_FACTOR_ONE_MINUS_SRC_ALPHA);
-        pb_end(p);
+        xodk_gpu_end_push(p);
     };
     auto program = [](int k, bool zeroAlpha) {
         textureCombinerApply();
@@ -1144,9 +1114,9 @@ void Renderer_Xbox::drawHueQuad(const NV2ATexture *texture, NV2AScaleMode scaleM
         else if (k == 4) rgbRotationCombinerApply();
         else if (k == 5) hueEndpointsCombinerApply(1);
         if (zeroAlpha) {
-            uint32_t *p = pb_begin();
-            p = pb_push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1, k % 2 ? 0x0c040000 : 0);
-            pb_end(p);
+            uint32_t *p = xodk_gpu_begin_push();
+            p = xodk_gpu_method(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1, k % 2 ? 0x0c040000 : 0);
+            xodk_gpu_end_push(p);
         }
     };
     bindTexture(texture, scaleMode);
@@ -1181,13 +1151,13 @@ void Renderer_Xbox::drawBrightnessTriangles(const NV2AVertex *vertices, size_t c
     // Caller binds the source texture first. Blend sets up the existing final
     // combiner to premultiply RGB by texture alpha * vertex alpha.
     setBlendMode(NV2ABlendMode::Blend);
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     const uint32_t factor = static_cast<uint32_t>(brightness) * 0x00010101u;
-    p = pb_push1(p, NV097_SET_COMBINER_FACTOR0, factor);
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_FACTOR0, factor);
     // Stage 0: clamp(texture.rgb * vertex.rgb + factor0.rgb * 1).
     // Sources: texture0=8, diffuse=4, factor0=1, zero=0.
     // Maps: unsigned identity=0, unsigned invert=1 (invert zero gives one).
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_ICW,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_ICW,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_A_SOURCE, 0x8) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_B_SOURCE, 0x4) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_ICW_C_SOURCE, 0x1) |
@@ -1196,7 +1166,7 @@ void Renderer_Xbox::drawBrightnessTriangles(const NV2AVertex *vertices, size_t c
     // Write AB+CD to diffuse (4), consumed by the existing final combiner.
     // Discard the individual products; use a sum, with no dot products,
     // bias, or scaling. These explicit zero fields preserve the same word.
-    p = pb_push1(p, NV097_SET_COMBINER_COLOR_OCW,
+    p = xodk_gpu_method(p, NV097_SET_COMBINER_COLOR_OCW,
                  XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_AB_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DST, 0x0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_SUM_DST, 0x4) |
@@ -1204,7 +1174,7 @@ void Renderer_Xbox::drawBrightnessTriangles(const NV2AVertex *vertices, size_t c
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_AB_DOT_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE, 0) |
                      XGU_MASK(NV097_SET_COMBINER_COLOR_OCW_OP, 0));
-    pb_end(p);
+    xodk_gpu_end_push(p);
     drawTriangles(vertices, count);
     // Restore even when the next sprite binds the same texture/blend mode;
     // those setters may otherwise skip their cached state updates.
@@ -1213,13 +1183,13 @@ void Renderer_Xbox::drawBrightnessTriangles(const NV2AVertex *vertices, size_t c
 #endif
 
 void Renderer_Xbox::setViewport(int x, int y, int w, int h) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     p = xgu_set_viewport_offset(p, static_cast<float>(x), static_cast<float>(y), 0.0f, 0.0f);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 void Renderer_Xbox::setScissor(int x, int y, int w, int h) {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     if (s_penTargetActive) {
         p = xgu_set_scissor_rect(p, false, x, y, w, h);
     } else {
@@ -1239,19 +1209,19 @@ void Renderer_Xbox::setScissor(int x, int y, int w, int h) {
             p = xgu_set_scissor_rect(p, false, sx, sy, sw, sh);
         }
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 void Renderer_Xbox::clearScissor() {
-    uint32_t *p = pb_begin();
+    uint32_t *p = xodk_gpu_begin_push();
     if (s_penTargetActive) {
         p = xgu_set_scissor_rect(p, false, 0, 0, s_penTexture.texWidth, s_penTexture.texHeight);
     } else if (s_stageScissorActive) {
         p = xgu_set_scissor_rect(p, false, s_stageScissorX, s_stageScissorY, s_stageScissorW, s_stageScissorH);
     } else {
-        p = xgu_set_scissor_rect(p, false, 0, 0, pb_back_buffer_width(), pb_back_buffer_height());
+        p = xgu_set_scissor_rect(p, false, 0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height());
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 void Renderer_Xbox::drawTriangles(const NV2AVertex *vertices, size_t count) {
@@ -1263,14 +1233,14 @@ void Renderer_Xbox::drawTriangles(const NV2AVertex *vertices, size_t count) {
 
     if (s_arenaOffset + byteSize > s_arenaBase + ARENA_PER_FRAME_SIZE) {
 #ifdef __XBOX__
-        uint32_t *p = pb_begin();
-        p = pb_push1(p, NV097_WAIT_FOR_IDLE, 0);
-        p = pb_push1(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
-        pb_end(p);
-        while (pb_busy()) {
+        uint32_t *p = xodk_gpu_begin_push();
+        p = xodk_gpu_method(p, NV097_WAIT_FOR_IDLE, 0);
+        p = xodk_gpu_method(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+        xodk_gpu_end_push(p);
+        while (xodk_gpu_is_busy()) {
             __asm__ __volatile__("pause");
         }
-        pb_wait_until_gr_not_busy();
+        xodk_gpu_wait_for_idle();
 #endif
         s_arenaOffset = s_arenaBase;
     }
@@ -1306,8 +1276,8 @@ void Renderer_Xbox::drawTriangles(const NV2AVertex *vertices, size_t count) {
     const uint32_t colAddr = (curPhys + offsetof(NV2AVertex, color)) & memMask;
     const uint32_t texAddr = (curPhys + offsetof(NV2AVertex, tex)) & memMask;
 
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
     p = xgu_set_vertex_data_array_format(p, XGU_VERTEX_ARRAY, XGU_FLOAT, 2, sizeof(NV2AVertex));
     p = xgu_set_vertex_data_array_offset(p, XGU_VERTEX_ARRAY, reinterpret_cast<const void *>(static_cast<uintptr_t>(posAddr)));
     p = xgu_set_vertex_data_array_format(p, XGU_COLOR_ARRAY, XGU_UNSIGNED_BYTE_OGL, 4, sizeof(NV2AVertex));
@@ -1324,12 +1294,12 @@ void Renderer_Xbox::drawTriangles(const NV2AVertex *vertices, size_t count) {
         curStart += batch;
         remaining -= batch;
         if (remaining > 0) {
-            pb_end(p);
-            p = pb_begin();
+            xodk_gpu_end_push(p);
+            p = xodk_gpu_begin_push();
         }
     }
     p = xgu_end(p);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 void Renderer_Xbox::drawColorTriangles(const NV2AVertex *vertices, size_t count) {
@@ -1344,14 +1314,14 @@ NV2AVertex *Renderer_Xbox::beginDirectVertices(size_t maxCount) {
 
     if (s_arenaOffset + byteSize > s_arenaBase + ARENA_PER_FRAME_SIZE) {
 #ifdef __XBOX__
-        uint32_t *p = pb_begin();
-        p = pb_push1(p, NV097_WAIT_FOR_IDLE, 0);
-        p = pb_push1(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
-        pb_end(p);
-        while (pb_busy()) {
+        uint32_t *p = xodk_gpu_begin_push();
+        p = xodk_gpu_method(p, NV097_WAIT_FOR_IDLE, 0);
+        p = xodk_gpu_method(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+        xodk_gpu_end_push(p);
+        while (xodk_gpu_is_busy()) {
             __asm__ __volatile__("pause");
         }
-        pb_wait_until_gr_not_busy();
+        xodk_gpu_wait_for_idle();
 #endif
         s_arenaOffset = s_arenaBase;
     }
@@ -1381,8 +1351,8 @@ void Renderer_Xbox::endDirectVertices(size_t actualCount) {
     const uint32_t colAddr = (curPhys + offsetof(NV2AVertex, color)) & memMask;
     const uint32_t texAddr = (curPhys + offsetof(NV2AVertex, tex)) & memMask;
 
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
     p = xgu_set_vertex_data_array_format(p, XGU_VERTEX_ARRAY, XGU_FLOAT, 2, sizeof(NV2AVertex));
     p = xgu_set_vertex_data_array_offset(p, XGU_VERTEX_ARRAY, reinterpret_cast<const void *>(static_cast<uintptr_t>(posAddr)));
     p = xgu_set_vertex_data_array_format(p, XGU_COLOR_ARRAY, XGU_UNSIGNED_BYTE_OGL, 4, sizeof(NV2AVertex));
@@ -1399,12 +1369,12 @@ void Renderer_Xbox::endDirectVertices(size_t actualCount) {
         curStart += batch;
         remaining -= batch;
         if (remaining > 0) {
-            pb_end(p);
-            p = pb_begin();
+            xodk_gpu_end_push(p);
+            p = xodk_gpu_begin_push();
         }
     }
     p = xgu_end(p);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 }
 
 static void ensureMainTarget() {
@@ -1412,31 +1382,31 @@ static void ensureMainTarget() {
     s_penTargetActive = false;
 
 #ifdef __XBOX__
-    uint32_t *pWait = pb_begin();
-    pWait = pb_push1(pWait, NV097_WAIT_FOR_IDLE, 0);
-    pb_end(pWait);
-    while (pb_busy()) {
+    uint32_t *pWait = xodk_gpu_begin_push();
+    pWait = xodk_gpu_method(pWait, NV097_WAIT_FOR_IDLE, 0);
+    xodk_gpu_end_push(pWait);
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 #endif
 
-    pb_target_back_buffer();
+    xodk_gpu_target_back_buffer();
 
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_CONTEXT_DMA_COLOR, DMA_CHANNEL_PIXEL_RENDERER);
-    p = pb_push1(p, NV097_SET_SURFACE_PITCH,
-                 XGU_MASK(NV097_SET_SURFACE_PITCH_COLOR, pb_back_buffer_pitch()) |
-                     XGU_MASK(NV097_SET_SURFACE_PITCH_ZETA, pb_back_buffer_width() * 4));
-    p = pb_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
-    p = pb_push1(p, NV097_SET_SURFACE_CLIP_HORIZONTAL,
-                 XGU_MASK(NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH, pb_back_buffer_width()) |
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_CONTEXT_DMA_COLOR, XODK_GPU_COLOR_TARGET_HANDLE);
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_PITCH,
+                 XGU_MASK(NV097_SET_SURFACE_PITCH_COLOR, xodk_gpu_get_framebuffer_pitch()) |
+                     XGU_MASK(NV097_SET_SURFACE_PITCH_ZETA, xodk_gpu_get_framebuffer_width() * 4));
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_CLIP_HORIZONTAL,
+                 XGU_MASK(NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH, xodk_gpu_get_framebuffer_width()) |
                      XGU_MASK(NV097_SET_SURFACE_CLIP_HORIZONTAL_X, 0));
-    p = pb_push1(p, NV097_SET_SURFACE_CLIP_VERTICAL,
-                 XGU_MASK(NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT, pb_back_buffer_height()) |
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_CLIP_VERTICAL,
+                 XGU_MASK(NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT, xodk_gpu_get_framebuffer_height()) |
                      XGU_MASK(NV097_SET_SURFACE_CLIP_VERTICAL_Y, 0));
-    p = pb_push1(p, NV097_SET_SURFACE_FORMAT,
-                 XGU_MASK(NV097_SET_SURFACE_FORMAT_COLOR, pb_ColorFmt) |
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_FORMAT,
+                 XGU_MASK(NV097_SET_SURFACE_FORMAT_COLOR, xodk_gpu_get_color_format()) |
                      XGU_MASK(NV097_SET_SURFACE_FORMAT_ZETA, NV097_SET_SURFACE_FORMAT_ZETA_Z24S8) |
                      XGU_MASK(NV097_SET_SURFACE_FORMAT_TYPE, NV097_SET_SURFACE_FORMAT_TYPE_PITCH));
     p = xgu_set_viewport_scale(p, 1.0f, 1.0f, 1.0f, 1.0f);
@@ -1444,9 +1414,9 @@ static void ensureMainTarget() {
     if (s_stageScissorActive) {
         p = xgu_set_scissor_rect(p, false, s_stageScissorX, s_stageScissorY, s_stageScissorW, s_stageScissorH);
     } else {
-        p = xgu_set_scissor_rect(p, false, 0, 0, pb_back_buffer_width(), pb_back_buffer_height());
+        p = xgu_set_scissor_rect(p, false, 0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height());
     }
-    pb_end(p);
+    xodk_gpu_end_push(p);
 
     s_activeTexture = nullptr;
     s_activeShader = -1;
@@ -1457,35 +1427,35 @@ static void ensurePenTarget() {
     s_penTargetActive = true;
 
 #ifdef __XBOX__
-    uint32_t *pWaitPen = pb_begin();
-    pWaitPen = pb_push1(pWaitPen, NV097_WAIT_FOR_IDLE, 0);
-    pb_end(pWaitPen);
-    while (pb_busy()) {
+    uint32_t *pWaitPen = xodk_gpu_begin_push();
+    pWaitPen = xodk_gpu_method(pWaitPen, NV097_WAIT_FOR_IDLE, 0);
+    xodk_gpu_end_push(pWaitPen);
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 #endif
 
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_CONTEXT_DMA_COLOR, s_penDmaCtx.ChannelID);
-    p = pb_push1(p, NV097_SET_SURFACE_PITCH,
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_SET_CONTEXT_DMA_COLOR, s_penDmaCtx.handle);
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_PITCH,
                  XGU_MASK(NV097_SET_SURFACE_PITCH_COLOR, s_penTexture.pitch) |
-                     XGU_MASK(NV097_SET_SURFACE_PITCH_ZETA, pb_back_buffer_width() * 4));
-    p = pb_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s_penTexture.dataPhysicalAddress)));
-    p = pb_push1(p, NV097_SET_SURFACE_CLIP_HORIZONTAL,
+                     XGU_MASK(NV097_SET_SURFACE_PITCH_ZETA, xodk_gpu_get_framebuffer_width() * 4));
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_COLOR_OFFSET, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s_penTexture.dataPhysicalAddress)));
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_CLIP_HORIZONTAL,
                  XGU_MASK(NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH, s_penTexture.texWidth) |
                      XGU_MASK(NV097_SET_SURFACE_CLIP_HORIZONTAL_X, 0));
-    p = pb_push1(p, NV097_SET_SURFACE_CLIP_VERTICAL,
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_CLIP_VERTICAL,
                  XGU_MASK(NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT, s_penTexture.texHeight) |
                      XGU_MASK(NV097_SET_SURFACE_CLIP_VERTICAL_Y, 0));
-    p = pb_push1(p, NV097_SET_SURFACE_FORMAT,
+    p = xodk_gpu_method(p, NV097_SET_SURFACE_FORMAT,
                  XGU_MASK(NV097_SET_SURFACE_FORMAT_COLOR, NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8) |
                      XGU_MASK(NV097_SET_SURFACE_FORMAT_ZETA, NV097_SET_SURFACE_FORMAT_ZETA_Z24S8) |
                      XGU_MASK(NV097_SET_SURFACE_FORMAT_TYPE, NV097_SET_SURFACE_FORMAT_TYPE_PITCH));
     p = xgu_set_viewport_scale(p, 1.0f, 1.0f, 1.0f, 1.0f);
     p = xgu_set_viewport_offset(p, 0.0f, 0.0f, 0.0f, 0.0f);
     p = xgu_set_scissor_rect(p, false, 0, 0, s_penTexture.texWidth, s_penTexture.texHeight);
-    pb_end(p);
+    xodk_gpu_end_push(p);
 
     s_activeTexture = nullptr;
     s_activeShader = -1;
@@ -1547,15 +1517,15 @@ bool Renderer_Xbox::initPen() {
     s_penTexture.allocationSize = s_penTexture.pitch * penH;
 
 #ifdef __XBOX__
-    s_penTexture.data = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(s_penTexture.allocationSize, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+    s_penTexture.data = static_cast<uint8_t *>(xodk_gpu_allocate_memory(s_penTexture.allocationSize, 64));
     if (!s_penTexture.data) {
         Scratch::freeUnusedCostumeImages();
-        s_penTexture.data = static_cast<uint8_t *>(MmAllocateContiguousMemoryEx(s_penTexture.allocationSize, 0, MAXRAM, 0, PAGE_WRITECOMBINE | PAGE_READWRITE));
+        s_penTexture.data = static_cast<uint8_t *>(xodk_gpu_allocate_memory(s_penTexture.allocationSize, 64));
     }
     if (!s_penTexture.data) {
         return false;
     }
-    s_penTexture.dataPhysicalAddress = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(MmGetPhysicalAddress(s_penTexture.data)));
+    s_penTexture.dataPhysicalAddress = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(xodk_gpu_physical_address_of(s_penTexture.data)));
     memset(s_penTexture.data, 0, s_penTexture.allocationSize);
 #endif
 
@@ -1579,7 +1549,7 @@ void Renderer_Xbox::cleanupPen() {
         ensureMainTarget();
 #ifdef __XBOX__
         if (s_penTexture.data) {
-            MmFreeContiguousMemory(s_penTexture.data);
+            xodk_gpu_free_memory(s_penTexture.data);
             s_penTexture.data = nullptr;
         }
 #endif
@@ -1652,40 +1622,40 @@ void Renderer_Xbox::beginFrame(int screen, int colorR, int colorG, int colorB) {
 
 #ifdef __XBOX__
         NV2A_PROF(const uint64_t tVbl0 = nv2aTsc());
-        pb_wait_for_vbl();
+        xodk_gpu_wait_for_vertical_blank();
 
         NV2A_PROF(const uint64_t tVbl1 = nv2aTsc(); s_prof.vbl += tVbl1 - tVbl0);
 
         // Wait for prior pushbuffer DMA and graphics pipeline to be completely idle before resetting pushbuffer head
-        while (pb_busy()) {
+        while (xodk_gpu_is_busy()) {
             __asm__ __volatile__("pause");
         }
-        pb_wait_until_gr_not_busy();
+        xodk_gpu_wait_for_idle();
 
         flushRetiredTextures(false); // GPU is idle here: safe to release textures retired last frame
 
-        pb_reset();
-        pb_target_back_buffer();
-        pb_erase_depth_stencil_buffer(0, 0, pb_back_buffer_width(), pb_back_buffer_height());
+        xodk_gpu_rewind_push_buffer();
+        xodk_gpu_target_back_buffer();
+        xodk_gpu_clear_depth_stencil(0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height());
 
         uint32_t clearColor = (static_cast<uint32_t>(colorR) << 16) |
                               (static_cast<uint32_t>(colorG) << 8) |
                               (static_cast<uint32_t>(colorB)) |
                               0xFF000000;
-        pb_fill(0, 0, pb_back_buffer_width(), pb_back_buffer_height(), clearColor);
+        xodk_gpu_fill(0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height(), clearColor);
 
-        uint32_t *p = pb_begin();
-        p = pb_push1(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
+        uint32_t *p = xodk_gpu_begin_push();
+        p = xodk_gpu_method(p, NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
         p = xgu_set_viewport_scale(p, 1.0f, 1.0f, 1.0f, 1.0f);
         p = xgu_set_viewport_offset(p, 0.0f, 0.0f, 0.0f, 0.0f);
-        p = xgu_set_scissor_rect(p, false, 0, 0, pb_back_buffer_width(), pb_back_buffer_height());
-        pb_end(p);
+        p = xgu_set_scissor_rect(p, false, 0, 0, xodk_gpu_get_framebuffer_width(), xodk_gpu_get_framebuffer_height());
+        xodk_gpu_end_push(p);
 
         // Wait for 2D clear operations to complete before 3D vertex processing begins
-        while (pb_busy()) {
+        while (xodk_gpu_is_busy()) {
             __asm__ __volatile__("pause");
         }
-        pb_wait_until_gr_not_busy();
+        xodk_gpu_wait_for_idle();
 #endif
 
         s_activeTexture = nullptr;
@@ -1716,23 +1686,23 @@ void Renderer_Xbox::endFrame(bool shouldFlush) {
     ensureMainTarget();
 
 #ifdef __XBOX__
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_WAIT_FOR_IDLE, 0);
-    pb_end(p);
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_WAIT_FOR_IDLE, 0);
+    xodk_gpu_end_push(p);
 
-    while (pb_busy()) {
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 
-    while (pb_finished()) {
+    while (!xodk_gpu_finish_frame()) {
         __asm__ __volatile__("pause");
     }
 
-    while (pb_busy()) {
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 #endif
 
 #ifdef SE_NV2A_PROFILE
@@ -2025,12 +1995,12 @@ void Renderer_Xbox::penClear() {
     s_lastCapValid = false;
 
     ensurePenTarget();
-    pb_fill(0, 0, s_penTexture.texWidth, s_penTexture.texHeight, 0x00000000);
+    xodk_gpu_fill(0, 0, s_penTexture.texWidth, s_penTexture.texHeight, 0x00000000);
 #ifdef __XBOX__
-    while (pb_busy()) {
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
+    xodk_gpu_wait_for_idle();
 #endif
 }
 
@@ -2056,14 +2026,14 @@ void Renderer_Xbox::preparePenColorQuery(float minX, float minY, float maxX, flo
     // The pen target is linear BGRA and already stores premultiplied RGB.
     flushPenVerts(this);
 #ifdef __XBOX__
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_WAIT_FOR_IDLE, 0);
-    pb_end(p);
-    while (pb_busy()) {
+    uint32_t *p = xodk_gpu_begin_push();
+    p = xodk_gpu_method(p, NV097_WAIT_FOR_IDLE, 0);
+    xodk_gpu_end_push(p);
+    while (xodk_gpu_is_busy()) {
         __asm__ __volatile__("pause");
     }
-    pb_wait_until_gr_not_busy();
-    XVideoFlushFB();
+    xodk_gpu_wait_for_idle();
+    xodk_video_flush_framebuffer();
     nv2a_cache_flush();
 #endif
     const size_t rowBytes = static_cast<size_t>(s_penColorW) * 4;

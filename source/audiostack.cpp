@@ -428,7 +428,7 @@ struct MixerStreamSnapshot {
     float pitch = 1.0f;
     bool initiallyPaused = false;
 };
-// Audio callbacks are single-threaded on the NXAudio backend. Fixed storage eliminates
+// Audio callbacks are single-threaded on the Xbox audio backend. Fixed storage eliminates
 // per-callback vectors/heap traffic and is not resized by main-thread stream registration.
 std::array<MixerStreamSnapshot, MAX_MIXER_STREAMS> mixerSnapshot{};
 std::array<float, MIX_CHUNK_FRAMES * 2> mixerBuffer{};

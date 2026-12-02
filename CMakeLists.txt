@@ -1,7 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
 
-# keep this here; allows us to automatically build nxdk during the build process
-# instead of failing due to missing libs
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules")
 if(XBOX)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
@@ -94,9 +92,6 @@ elseif(NINTENDO_WIIU)
 elseif(WEBOS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/platforms/webos.cmake")
 elseif(XBOX)
-    # I give up, putting this here seems to be the only fix for it to properly patch on builds
-    cl_add_dep(nxdk)
-    unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/platforms/xbox.cmake")
 endif()
 
@@ -747,6 +742,10 @@ if(SE_DOWNLOAD)
 endif()
 if(SE_CLOUDVARS)
     target_compile_definitions(se-interface INTERFACE ENABLE_CLOUDVARS)
+    if(XBOX)
+        # XODK provides both socket APIs. wslay must select a single family.
+        set(HAVE_WINSOCK2_H OFF CACHE INTERNAL "Use POSIX sockets in wslay" FORCE)
+    endif()
     cl_add_dep(se-interface wslay)
 endif()
 if(WIN32 AND (SE_DOWNLOAD OR SE_CLOUDVARS))
@@ -756,6 +755,10 @@ endif()
 if(SE_DECTALK)
     target_compile_definitions(se-interface INTERFACE ENABLE_DECTALK)
     cl_add_dep(se-interface dtc)
+    if(XBOX)
+        # Prevent dtmmio from renaming the SDK libc function to _mktemp.
+        target_compile_definitions(dtc PRIVATE mktemp=mktemp)
+    endif()
 endif()
 
 if(SE_DISCORD_RPC)

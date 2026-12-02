@@ -4,11 +4,15 @@ on:
   push:
     paths:
       - CMakeLists.txt
+      - scripts/build-xbox.sh
+      - cmake/toolchain-xodk.cmake
       - cmake/platforms/xbox.cmake
       - cmake/renderers/xbox.cmake
       - cmake/windowing/xbox.cmake
       - cmake/audio/sdl3.cmake
       - cmake/audio/xbox.cmake
+      - cmake/recipes/**
+      - cmake/tls/**
       - cmake/deps/*
       - cmake/patches/*
       - source/runtime/**
@@ -38,7 +42,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: Create `romfs` directory
-        run: mkdir romfs
+        run: mkdir -p romfs
       - name: Build and Export
         uses: docker/build-push-action@v5
         with:

@@ -3,42 +3,39 @@
 #include <cstddef>
 #include <ctime>
 
-#if defined(__XBOX__)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#ifdef __XBOX__
+#include <SDL3/SDL_time.h>
 #endif
 
 namespace {
 int64_t virtualUnixMs = -1;
 
 std::tm localCalendar() {
-#if defined(__XBOX__)
-    // NXDK's localtime() is a stub returning nullptr. Use its implemented
-    // calendar API, which also applies the console's timezone settings.
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    std::tm calendar{};
-    calendar.tm_hour = now.wHour;
-    calendar.tm_min = now.wMinute;
-    calendar.tm_sec = now.wSecond;
-    calendar.tm_mday = now.wDay;
-    calendar.tm_wday = now.wDayOfWeek;
-    calendar.tm_mon = now.wMonth - 1;
-    calendar.tm_year = now.wYear - 1900;
-    return calendar;
-#else
     if (virtualUnixMs >= 0) {
         const time_t virtualTime = static_cast<time_t>(virtualUnixMs / 1000);
         std::tm calendar{};
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(XODK)
         gmtime_s(&calendar, &virtualTime);
 #else
         gmtime_r(&virtualTime, &calendar);
 #endif
         return calendar;
     }
+#ifdef __XBOX__
+    SDL_Time now{};
+    SDL_DateTime local{};
+    std::tm calendar{};
+    if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &local, true)) {
+        calendar.tm_year = local.year - 1900;
+        calendar.tm_mon = local.month - 1;
+        calendar.tm_mday = local.day;
+        calendar.tm_wday = local.day_of_week;
+        calendar.tm_hour = local.hour;
+        calendar.tm_min = local.minute;
+        calendar.tm_sec = local.second;
+    }
+    return calendar;
+#else
     const time_t unixTime = time(nullptr);
     return *localtime(&unixTime);
 #endif
@@ -75,13 +72,10 @@ int TimeSE::getYear() {
 
 double TimeSE::getDaysSince2000() {
 #if defined(__XBOX__)
-    // Scratch VM's timezone adjustment makes this elapsed UTC time since
-    // 2000-01-01T00:00:00Z. NXDK's mktime() is also an unimplemented stub.
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    const int64_t ticks = (static_cast<int64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
-    constexpr int64_t epoch2000 = 125911584000000000LL; // 100 ns since 1601-01-01.
-    return (ticks - epoch2000) / 864000000000.0;
+    SDL_Time now{};
+    if (virtualUnixMs < 0 && !SDL_GetCurrentTime(&now)) return 0.0;
+    const auto ms = virtualUnixMs >= 0 ? virtualUnixMs : now / 1000000;
+    return (ms - 946684800000LL) / 86400000.0;
 #else
     const auto now = virtualUnixMs >= 0 ? std::chrono::system_clock::time_point(std::chrono::milliseconds(virtualUnixMs)) : std::chrono::system_clock::now();
 

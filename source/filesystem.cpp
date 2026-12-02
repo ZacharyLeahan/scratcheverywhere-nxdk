@@ -4,7 +4,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(__XBOX__)
 #include <direct.h>
 #include <io.h>
 #include <lmcons.h>
@@ -16,7 +16,10 @@
 #include <Path.h>
 #elif defined(__XBOX__)
 #include <direct.h>
-#include <windows.h>
+#include <dirent.h>
+#include <filesystem>
+#include <xodk/console/storage.h>
+#include <unistd.h>
 #else
 #include <dirent.h>
 #include <pwd.h>
@@ -25,40 +28,9 @@
 
 nonstd::expected<void, std::string> FileSystem::createDirectory(const std::string &path) {
 #if defined(__XBOX__)
-    std::string norm = path;
-    for (char &c : norm) {
-        if (c == '/') c = '\\';
-    }
-    while (norm.size() > 3 && norm.back() == '\\') {
-        norm.pop_back();
-    }
-
-    size_t pos = 0;
-    while ((pos = norm.find('\\', pos)) != std::string::npos) {
-        std::string dir = norm.substr(0, pos++);
-        if (dir.empty() || dir.back() == ':') continue;
-
-        DWORD attrs = GetFileAttributesA(dir.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES) {
-            if (!CreateDirectoryA(dir.c_str(), NULL)) {
-                DWORD err = GetLastError();
-                if (err != ERROR_ALREADY_EXISTS) {
-                    return nonstd::make_unexpected("Failed to create directory, " + dir + ", " + std::to_string(err));
-                }
-            }
-        }
-    }
-
-    DWORD attrs = GetFileAttributesA(norm.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        if (!CreateDirectoryA(norm.c_str(), NULL)) {
-            DWORD err = GetLastError();
-            if (err != ERROR_ALREADY_EXISTS) {
-                return nonstd::make_unexpected("Failed to create directory, " + norm + ", " + std::to_string(err));
-            }
-        }
-    }
-
+    std::error_code error;
+    std::filesystem::create_directories(path, error);
+    if (error) return nonstd::make_unexpected("Failed to create " + path + ": " + error.message());
     return {};
 #else
     std::string p = path;
@@ -87,82 +59,18 @@ nonstd::expected<void, std::string> FileSystem::createDirectory(const std::strin
 }
 
 void FileSystem::renameFile(const std::string &originalPath, const std::string &newPath) {
-#if defined(__XBOX__)
-    std::string normOrig = originalPath;
-    std::string normNew = newPath;
-    for (char &c : normOrig)
-        if (c == '/') c = '\\';
-    for (char &c : normNew)
-        if (c == '/') c = '\\';
-    MoveFileA(normOrig.c_str(), normNew.c_str());
-#else
     rename(originalPath.c_str(), newPath.c_str());
-#endif
 }
 
 nonstd::expected<void, std::string> FileSystem::removeDirectory(const std::string &path) {
 #if defined(__XBOX__)
-    std::string norm = path;
-    for (char &c : norm) {
-        if (c == '/') c = '\\';
-    }
-    while (norm.size() > 3 && norm.back() == '\\') {
-        norm.pop_back();
-    }
-
-    DWORD attrs = GetFileAttributesA(norm.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            return {};
-        }
-        return nonstd::make_unexpected("Directory not found, " + norm + ", " + std::to_string(err));
-    }
-
-    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        return nonstd::make_unexpected("Not a directory, " + norm);
-    }
-
-    std::string searchPattern = norm + "\\*";
-    WIN32_FIND_DATAA findData;
-    HANDLE hFind = FindFirstFileA(searchPattern.c_str(), &findData);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            const char *name = findData.cFileName;
-            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-
-            std::string childPath = norm + "\\" + name;
-            if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                auto res = removeDirectory(childPath);
-                if (!res.has_value()) {
-                    FindClose(hFind);
-                    return res;
-                }
-            } else {
-                if (findData.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
-                    SetFileAttributesA(childPath.c_str(), FILE_ATTRIBUTE_NORMAL);
-                }
-                if (!DeleteFileA(childPath.c_str())) {
-                    DWORD err = GetLastError();
-                    FindClose(hFind);
-                    return nonstd::make_unexpected("File removal failed, " + childPath + ", " + std::to_string(err));
-                }
-            }
-        } while (FindNextFileA(hFind, &findData) != 0);
-        FindClose(hFind);
-    }
-
-    if (attrs & FILE_ATTRIBUTE_READONLY) {
-        SetFileAttributesA(norm.c_str(), FILE_ATTRIBUTE_NORMAL);
-    }
-
-    if (!RemoveDirectoryA(norm.c_str())) {
-        DWORD err = GetLastError();
-        return nonstd::make_unexpected("Directory removal failed, " + norm + ", " + std::to_string(err));
-    }
-
+    std::error_code error;
+    if (!std::filesystem::is_directory(path, error))
+        return nonstd::make_unexpected("Directory not found, " + path);
+    std::filesystem::remove_all(path, error);
+    if (error) return nonstd::make_unexpected("Failed to remove " + path + ": " + error.message());
     return {};
-#elif defined(_WIN32)
+#elif defined(_WIN32) && !defined(__XBOX__)
     struct stat st;
     if (stat(path.c_str(), &st) != 0) {
         return nonstd::make_unexpected("Directory not found, " + path + ", " + std::to_string(errno));
@@ -232,20 +140,8 @@ nonstd::expected<void, std::string> FileSystem::removeDirectory(const std::strin
 }
 
 bool FileSystem::fileExists(const std::string &path) {
-#if defined(__XBOX__)
-    std::string norm = path;
-    for (char &c : norm) {
-        if (c == '/') c = '\\';
-    }
-    while (norm.size() > 3 && norm.back() == '\\') {
-        norm.pop_back();
-    }
-    DWORD attrs = GetFileAttributesA(norm.c_str());
-    return (attrs != INVALID_FILE_ATTRIBUTES);
-#else
     struct stat buffer;
     return (stat(path.c_str(), &buffer) == 0);
-#endif
 }
 
 std::string FileSystem::parentPath(const std::string &path) {
@@ -259,47 +155,13 @@ nonstd::expected<std::vector<std::string>, std::string> FileSystem::listDirector
     std::vector<std::string> files;
 
 #if defined(__XBOX__)
-    std::string searchPath = path;
-    if (searchPath.empty()) {
-        searchPath = "D:\\";
-    }
-    for (char &c : searchPath) {
-        if (c == '/') c = '\\';
-    }
-    if (searchPath.back() != '\\') {
-        searchPath += "\\*";
-    } else {
-        searchPath += "*";
-    }
-
-    WIN32_FIND_DATAA findData;
-    HANDLE hFind = FindFirstFileA(searchPath.c_str(), &findData);
-
-    if (hFind == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) {
-            return files;
-        }
-        std::string fallback = searchPath + ".*";
-        hFind = FindFirstFileA(fallback.c_str(), &findData);
-        if (hFind == INVALID_HANDLE_VALUE) {
-            err = GetLastError();
-            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) {
-                return files;
-            }
-            return nonstd::make_unexpected("Failed to open directory, " + path + ", " + std::to_string(err));
-        }
-    }
-
-    do {
-        std::string fileName = findData.cFileName;
-        if (fileName != "." && fileName != "..") {
-            files.push_back(fileName);
-        }
-    } while (FindNextFileA(hFind, &findData) != 0);
-
-    FindClose(hFind);
-
+    const auto result = xodk_console_list_directory(path.empty() ? "D:\\" : path.c_str(),
+        [](const xodk_console_directory_entry *entry, void *context) {
+            static_cast<std::vector<std::string> *>(context)->emplace_back(entry->name);
+            return true;
+        }, &files);
+    if (result != XODK_CONSOLE_LIST_RESULT_SUCCESS)
+        return nonstd::make_unexpected("Failed to open " + path + ": " + xodk_console_describe_list_result(result));
 #elif defined(_WIN32)
     std::string searchPath = path;
     if (searchPath.empty()) {

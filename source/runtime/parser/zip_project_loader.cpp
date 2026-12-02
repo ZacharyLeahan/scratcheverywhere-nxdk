@@ -22,7 +22,10 @@
 #define NOMINMAX
 #endif
 #include <algorithm>
-#include <windows.h>
+#include <SDL3/SDL_timer.h>
+#include <fcntl.h>
+#include <strstream>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -31,18 +34,17 @@ namespace {
 // std::ifstream goes through the C stdio layer and its small buffer, which turns a 30+ MB read into
 // tens of thousands of tiny kernel reads. Large direct reads let the file system stream the data.
 bool readFileDirect(const std::string &path, char *dst, size_t size) {
-    HANDLE handle = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
+    const int handle = open(path.c_str(), O_RDONLY);
+    if (handle < 0) return false;
 
     constexpr size_t CHUNK_SIZE = 1024 * 1024;
     size_t done = 0;
     while (done < size) {
-        const DWORD want = static_cast<DWORD>(std::min(CHUNK_SIZE, size - done));
-        DWORD got = 0;
-        if (!ReadFile(handle, dst + done, want, &got, nullptr) || got == 0) break;
+        const auto got = read(handle, dst + done, std::min(CHUNK_SIZE, size - done));
+        if (got <= 0) break;
         done += got;
     }
-    CloseHandle(handle);
+    close(handle);
     return done == size;
 }
 #endif
@@ -209,39 +211,42 @@ bool ZipProjectLoader::load(std::istream *file) {
             // read the file
 #if defined(__XBOX__)
             const size_t size = static_cast<size_t>(xboxProjectSize);
-            const DWORD readStart = GetTickCount();
+            auto *embedded = Scratch::projectType == ProjectType::EMBEDDED ? dynamic_cast<std::istrstream *>(file) : nullptr;
+            // The stored bundle outlives the ZIP reader. External files need owned storage.
+            const void *archiveData = embedded ? embedded->str() : nullptr;
+            if (!archiveData) {
+                const auto readStart = SDL_GetTicks();
 
-            // With Unzip::ZipBuffer's default-init allocator, this allocates without zero-filling.
-            // Do NOT use reserve() + insert(): insert() fills the new elements with its value, which
-            // overwrites whatever was read into the spare capacity. Hence the need for DefaultInitAllocator.
-            Unzip::zipBuffer.resize(size);
+                // With Unzip::ZipBuffer's default-init allocator, this allocates without zero-filling.
+                // Do NOT use reserve() + insert(): insert() fills the new elements with its value, which
+                // overwrites whatever was read into the spare capacity. Hence the need for DefaultInitAllocator.
+                Unzip::zipBuffer.resize(size);
 
-            bool readOk = false;
-            if (Scratch::projectType != ProjectType::EMBEDDED && !Unzip::filePath.empty()) {
-                readOk = readFileDirect(Unzip::filePath, Unzip::zipBuffer.data(), size);
+                bool readOk = false;
+                if (Scratch::projectType != ProjectType::EMBEDDED && !Unzip::filePath.empty()) {
+                    readOk = readFileDirect(Unzip::filePath, Unzip::zipBuffer.data(), size);
+                }
+                if (!readOk) {
+                    // Fallback (embedded projects, or the direct read failed): read through the stream.
+                    file->clear();
+                    file->seekg(0, std::ios::beg);
+                    file->read(Unzip::zipBuffer.data(), static_cast<std::streamsize>(size));
+                    readOk = static_cast<size_t>(file->gcount()) == size;
+                    file->clear();
+                }
+                if (!readOk) {
+                    Log::logCritical("Failed to read project zip buffer into memory.", false);
+                    Unzip::zipBuffer.clear();
+                    Unzip::zipBuffer.shrink_to_fit();
+                    return false;
+                }
+                Log::log("Project zip read into RAM: " + std::to_string(size / 1024) + " KB in " +
+                         std::to_string(SDL_GetTicks() - readStart) + " ms");
+                archiveData = Unzip::zipBuffer.data();
             }
-            if (!readOk) {
-                // Fallback (embedded projects, or the direct read failed): read through the stream.
-                file->clear();
-                file->seekg(0, std::ios::beg);
-                file->read(Unzip::zipBuffer.data(), static_cast<std::streamsize>(size));
-                readOk = static_cast<size_t>(file->gcount()) == size;
-                file->clear();
-            }
-            if (!readOk) {
-                Log::logCritical("Failed to read project zip buffer into memory.", false);
-                Unzip::zipBuffer.clear();
-                Unzip::zipBuffer.shrink_to_fit();
-                return false;
-            }
-            Log::log("Project zip read into RAM: " + std::to_string(size / 1024) + " KB in " +
-                     std::to_string(GetTickCount() - readStart) + " ms");
 
-            // Open ZIP file.
-            // the archive keeps a pointer into zipBuffer,
-            // which must stay alive and unmodified.
             Unzip::zipArchive = createZipArchive();
-            if (!Unzip::zipArchive->openMemory(Unzip::zipBuffer.data(), Unzip::zipBuffer.size())) {
+            if (!Unzip::zipArchive->openMemory(archiveData, size)) {
                 Log::logCritical("Failed to open project zip buffer memory archive.", false);
                 Unzip::zipArchive.reset();
                 Unzip::zipBuffer.clear();

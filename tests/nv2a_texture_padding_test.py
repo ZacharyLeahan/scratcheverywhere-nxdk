@@ -60,6 +60,6 @@ int main(void) {
 ''')
     exe = work / "padding"
     subprocess.run(["clang", "-std=c11", "-fsanitize=address,undefined", "-g",
-                    "-I", str(root / "include/renderers/nv2a"), str(source),
-                    str(root / "source/renderers/nv2a/swizzle.c"), "-o", str(exe)], check=True)
+                    "-I", str(root / "include/renderers/xbox"), str(source),
+                    str(root / "source/renderers/xbox/swizzle.c"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

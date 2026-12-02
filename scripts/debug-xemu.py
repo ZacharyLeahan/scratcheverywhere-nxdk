@@ -16,8 +16,8 @@ root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--config", type=Path, required=True, help="Existing working xemu config; never modified")
 parser.add_argument("--xemu", default=shutil.which("xemu") or "/Applications/Xemu.app/Contents/MacOS/xemu")
-parser.add_argument("--iso", type=Path, default=root / "build-xbox/scratch-xbox.iso")
-parser.add_argument("--work-dir", type=Path, default=root / "build-xbox/xemu-debug")
+parser.add_argument("--iso", type=Path, default=root / "build-xodk/scratch-xbox.iso")
+parser.add_argument("--work-dir", type=Path, default=root / "build-xodk/xemu-debug")
 parser.add_argument("--memory", choices=(64, 128), type=int, default=128)
 parser.add_argument("--port", type=int, default=1234)
 parser.add_argument("--qmp", type=Path, help="Optional Unix socket for automated reset/status commands")
@@ -63,7 +63,7 @@ if args.keyboard_controller:
     text += '\n[input]\nauto_bind = false\n[input.bindings]\nport1 = "keyboard"\n'
 config.write_text(text)
 # -gdb with an explicit loopback address is the local-only equivalent of -s.
-# The NAT backend supplies DHCP; a disconnected hub leaves nxNetInit waiting.
+# The NAT backend supplies DHCP; a disconnected hub can delay network initialization.
 command = [args.xemu, "-config_path", str(config), "-S",
            "-gdb", f"tcp:127.0.0.1:{args.port}"]
 if not args.persist_disk:
