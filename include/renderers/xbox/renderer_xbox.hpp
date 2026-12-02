@@ -3,6 +3,7 @@
 #include <renderer.hpp>
 #include <se_export.hpp>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #ifndef AV_PACK_NONE
@@ -96,6 +97,7 @@ class SE_EXPORT Renderer_Xbox : public Renderer {
 
     Renderer_Xbox();
     ~Renderer_Xbox() override;
+    std::optional<bool> gameFrameDue(int fps);
 
     static void initVideo();
     static VideoDisplaySettings getVideoDisplaySettings();
@@ -189,4 +191,8 @@ class SE_EXPORT Renderer_Xbox : public Renderer {
     void cleanupPen() override;
     void preparePenColorQuery(float minX, float minY, float maxX, float maxY) override;
     bool samplePenColor(float x, float y, uint8_t &r, uint8_t &g, uint8_t &b, uint8_t &a) override;
+
+  private:
+    int refreshHz = 0;
+    uint32_t lastGameBlank = 0;
 };

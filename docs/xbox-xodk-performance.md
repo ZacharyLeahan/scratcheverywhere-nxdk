@@ -1,5 +1,30 @@
 # XODK performance in xemu
 
+## Appel movement after the XODK port
+
+In the unprofiled Level 1 release test, the previous build had 35 uneven frame intervals in 24 seconds. The updated build held every one of its 720 measured intervals for exactly two display refreshes. Both runs collected two apples and finished at the same jump.
+
+Appel advances its physics at 30 updates per second. On a 60 Hz display, an evenly paced game holds each new picture for two refreshes (33.3 ms). The old Xbox scheduler rounded its deadline down to 33 ms and restarted a timer at each update. The native renderer now follows the display's vertical blank counter when the project's frame rate divides the active refresh rate evenly. Other rates use the existing timer. A late update starts a fresh interval so the game cannot issue a burst of catch-up frames.
+
+The Xbox CMake lists also put every application source in the `-O1` group, including files selected for `-O3`. Correcting the list precedence restores the intended optimization for the runtime, renderer and audio code, with `-O2` for ZIP handling. In the two profiled movement runs per build, script time averaged **7.12 ms before and 4.99 ms after** (30% lower). The default release XBE grew by 216 KiB.
+
+### Time each picture stayed on screen
+
+| Build and run | 1 refresh | 2 refreshes (target) | 3 refreshes | 4+ refreshes | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous, profile A | 23 | 695 | 9 | 0 | 0 |
+| Updated, profile A | 0 | 720 | 0 | 0 | 0 |
+| Updated, profile B | 0 | 720 | 0 | 0 | 0 |
+| Previous, profile B | 19 | 701 | 6 | 0 | 0 |
+| Previous release | 24 | 691 | 11 | 0 | 0 |
+| Updated release | 0 | 720 | 0 | 0 | 0 |
+
+Each row covers 24 seconds of walking and jumping in Level 1. The tests used the existing controller-adapted HDD copy, private disk snapshots, xemu-macos 0.16.4 and an Apple M2. The input repeated a four-second sequence of right, jumps, left and jump. Sampling began two seconds into the route. Both profiling and release images used their normal project browser. The two release rows had frame profiling and UDP diagnostics disabled.
+
+The host polled xemu's `query-xemu-display` and compared the guest vblank numbers of consecutive scanout buffer changes. Each count is one observed hold of a displayed picture. Unknown counts represent transitions that could not be paired. Guest CPU timing is reported separately from scanout timing. The results cover this part of Level 1 in xemu. Later levels and physical consoles were outside this test. [Recorded scanout samples (gzipped TSV)](benchmarks/xbox-xodk/appel-scanout.tsv.gz)
+
+## Initial SDK comparison
+
 With per-script logging off on both SDKs, Appel Level 1 sustained 30.30 FPS on NXDK and 30.29 FPS on XODK. XODK reduced average script time from 8.93 to 7.02 ms per frame (21%) and average render time from 10.16 to 9.74 ms. The extra time available per frame is the main gain in this capped scene.
 
 ## Appel Level 1

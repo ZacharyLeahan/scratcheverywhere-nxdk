@@ -611,6 +611,7 @@ Renderer_Xbox::Renderer_Xbox() {
         return;
     }
 
+    refreshHz = xodk_video_get_mode().refresh_hz;
     xodk_video_set_output_enabled(true);
     xodk_gpu_show_front_buffer();
     xodk_gpu_target_back_buffer();
@@ -1611,6 +1612,16 @@ static void traceEffectCache() {
 }
 
 #endif
+
+std::optional<bool> Renderer_Xbox::gameFrameDue(int fps) {
+    if (fps <= 0 || refreshHz <= 0 || refreshHz % fps != 0) return std::nullopt;
+
+    // Schedule whole refresh intervals on the same clock that controls scanout.
+    const uint32_t blank = xodk_gpu_get_vertical_blank_count();
+    if (blank - lastGameBlank < static_cast<uint32_t>(refreshHz / fps)) return false;
+    lastGameBlank = blank;
+    return true;
+}
 
 void Renderer_Xbox::beginFrame(int screen, int colorR, int colorG, int colorB) {
     (void)screen;

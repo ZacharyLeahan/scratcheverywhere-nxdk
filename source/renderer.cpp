@@ -590,6 +590,12 @@ void Render::forceUpdateSpritePosition() {
 
 bool Render::checkFramerate() {
     static Timer frameTimer;
+#ifdef RENDERER_XBOX
+    if (currentRenderer == Renderers::Xbox && globalRenderer) {
+        auto due = static_cast<Renderer_Xbox *>(globalRenderer)->gameFrameDue(Scratch::FPS);
+        if (due.has_value()) return *due;
+    }
+#endif
     int frameDuration = 1000 / Scratch::FPS;
     return frameTimer.hasElapsedAndRestart(frameDuration);
 }

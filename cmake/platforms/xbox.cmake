@@ -231,9 +231,9 @@ file(GLOB_RECURSE SE_OPTIMIZE_SOURCES CONFIGURE_DEPENDS
 file(GLOB_RECURSE SE_BASIC_OPTIMIZE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/source/*.cpp")
 
-# Make sure that each list does not contain any files that are in the other lists
-list(REMOVE_ITEM SE_MAX_OPTIMIZE_SOURCES ${SE_OPTIMIZE_SOURCES} ${SE_BASIC_OPTIMIZE_SOURCES})
-list(REMOVE_ITEM SE_OPTIMIZE_SOURCES ${SE_MAX_OPTIMIZE_SOURCES} ${SE_BASIC_OPTIMIZE_SOURCES})
+# Give the explicit ZIP settings precedence over the general runtime settings.
+# The catch-all source list receives only the remaining files.
+list(REMOVE_ITEM SE_MAX_OPTIMIZE_SOURCES ${SE_OPTIMIZE_SOURCES})
 list(REMOVE_ITEM SE_BASIC_OPTIMIZE_SOURCES ${SE_MAX_OPTIMIZE_SOURCES} ${SE_OPTIMIZE_SOURCES})
 
 # Apply optimization rules

@@ -81,8 +81,10 @@ with tempfile.TemporaryDirectory(prefix='xbox-profile-cmake-') as tmp:
     # Populate each platform optimization glob, so the actual CMake include can
     # run without Xbox SDK dependencies. Only configure; do not compile Xbox flags
     # using the host compiler.
-    fixture_sources = sorted(set(profile_sources + [Path('source/menus/pauseMenu.cpp'),
-                                                   Path('source/runtime/collision.cpp')]))
+    optimization_levels = {Path('source/main.cpp'): '-O1',
+                           Path('source/runtime/unzip.cpp'): '-O2',
+                           Path('source/runtime/collision.cpp'): '-O3'}
+    fixture_sources = sorted(set(profile_sources + [Path('source/menus/pauseMenu.cpp')] + list(optimization_levels)))
     for source in fixture_sources:
         path = tmp / source
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +104,9 @@ with tempfile.TemporaryDirectory(prefix='xbox-profile-cmake-') as tmp:
         assert result.returncode == 0, result.stdout
         commands = {Path(row['file']).relative_to(tmp): row['command']
                     for row in json.loads((build / 'compile_commands.json').read_text())}
+        for source, level in optimization_levels.items():
+            options = re.findall(r"(?<!\S)-O\S*", commands[source])
+            assert options and options[-1] == level, (source, level, commands[source])
         for source in fixture_sources:
             defined = bool(re.search(r'(?:^|\s)-DSE_XBOX_PROFILE_FRAMES(?:=1)?(?:\s|$)', commands[source]))
             assert defined == (enabled and source in profile_sources), (source, enabled, commands[source])
