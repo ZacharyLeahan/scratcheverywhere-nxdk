@@ -1,4 +1,4 @@
-set(XODK_VERSION "v0.1.15" CACHE STRING "Preferred published XODK release")
+set(XODK_VERSION "" CACHE STRING "Optional published XODK release to use instead of the pinned source revision")
 
 # Local SDK acquisition runs before project(), so it cannot depend on Catalog targets.
 function(xbox_download url destination)
@@ -81,9 +81,16 @@ function(xbox_setup_sdk)
         set(XODK_LLVM "${XODK_LLVM}" CACHE PATH "LLVM installation used by XODK" FORCE)
     endif()
 
-    if(NOT XODK_ROOT)
-        set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/xbox-tls-timeout.patch")
-        file(SHA256 "${patch}" patch_hash)
+    set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/xbox-tls-timeout.patch")
+    file(SHA256 "${patch}" patch_hash)
+    if(NOT XODK_ROOT AND NOT XODK_VERSION)
+        file(STRINGS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/xodk-revision.txt" revision LIMIT_COUNT 1)
+        set(source "${cache}/xodk-src-${revision}-${patch_hash}")
+        xbox_sdk_command("${CMAKE_COMMAND}" -E env "XODK_LLVM=${XODK_LLVM}"
+            "${CMAKE_COMMAND}" "-DSOURCE_DIR=${source}" "-DPATCH_FILE=${patch}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/prepare-xodk.cmake")
+        set(XODK_ROOT "${source}/build/sdk/xodk" CACHE PATH "Installed XODK SDK" FORCE)
+    elseif(NOT XODK_ROOT)
         xbox_download("https://api.github.com/repos/kooscode/xodk/releases/tags/${XODK_VERSION}" "${cache}/release.json")
         file(READ "${cache}/release.json" release)
         string(JSON tag GET "${release}" tag_name)

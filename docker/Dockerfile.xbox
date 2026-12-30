@@ -2,7 +2,7 @@ FROM ubuntu:26.04 AS main_builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates clang-21 cmake curl git libdigest-sha-perl \
-    lld-21 llvm-21 patch python3 unzip && rm -rf /var/lib/apt/lists/*
+    lld-21 llvm-21 patch python3 unzip xz-utils && rm -rf /var/lib/apt/lists/*
 ENV XODK_LLVM=/usr/lib/llvm-21
 COPY . .
 RUN BUILD_JOBS=$(nproc) bash scripts/build-xbox.sh

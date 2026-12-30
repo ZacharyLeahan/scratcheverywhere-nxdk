@@ -6,6 +6,8 @@ on:
       - CMakeLists.txt
       - scripts/build-xbox.sh
       - cmake/toolchain-xodk.cmake
+      - cmake/prepare-xodk.cmake
+      - cmake/xodk-revision.txt
       - cmake/platforms/xbox.cmake
       - cmake/renderers/xbox.cmake
       - cmake/windowing/xbox.cmake

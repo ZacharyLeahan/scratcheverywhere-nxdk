@@ -1,17 +1,17 @@
 # Building Scratch Everywhere for the original Xbox
 
-The Xbox target uses Kooscode's XODK v0.1.15 and the native NV2A renderer. The build helper checks out the SDK source through the [ZacharyLeahan fork](https://github.com/ZacharyLeahan/xodk) at `f4a654822dfb8e008c4cf9ae75f8dfd6cadeb729`. It pairs those sources with the checksum-verified target libraries from the [matching SDK release](https://github.com/kooscode/xodk/releases/tag/v0.1.15).
+The Xbox target builds Kooscode’s XODK from source and uses the native NV2A renderer. The [SDK pin](../cmake/xodk-revision.txt) selects [`9da9255c`](https://github.com/ZacharyLeahan/xodk/commit/9da9255cbc6b0e5f0b6df9e9815acdffac61d954), 48 commits after v0.1.15 on upstream’s `dev-main`. Headers, target libraries, and native packaging tools come from that checkout. The NXDK comparison uses [`112f0f4a`](https://github.com/XboxDev/nxdk/commit/112f0f4a52076a6db1f8f67c6ca7b118cc9341e9).
 
 ## Native build
 
 Install Git, CMake, GNU Make, a host C/C++ compiler, curl, unzip, shasum, Python 3, Clang 21, LLVM 21 and LLD 21. With Xcode Command Line Tools installed on macOS, run the following commands.
 
 ```sh
-brew install cmake llvm@21 lld@21
+brew install cmake make llvm@21 lld@21
 bash scripts/build-xbox.sh
 ```
 
-On Linux, set `XODK_LLVM` to the LLVM installation prefix (for example `/usr/lib/llvm-21`). The first build downloads the SDK and application dependencies. Linux x86-64 uses the release's host tools. Other hosts build CXBE and extract-xiso from the pinned SDK source.
+On Linux, set `XODK_LLVM` to the LLVM installation prefix (for example `/usr/lib/llvm-21`). The first build fetches XODK, its submodules and the LLVM runtime sources, then compiles and caches the SDK under `.cache/toolchains`. Later builds reuse it.
 
 Open `build-xodk/scratch-xbox.iso` in xemu, or install `build-xodk/default.xbe` on a modded Xbox. Put projects in `E:\ScratchEverywhere` for the project browser. To boot directly into a project, place a copy at `romfs/project.sb3` before building. Remove that copy and rebuild to return to the browser.
 
