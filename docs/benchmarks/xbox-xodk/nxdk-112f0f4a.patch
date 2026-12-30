@@ -1,0 +1,74 @@
+diff --git a/cmake/platforms/xbox.cmake b/cmake/platforms/xbox.cmake
+index b0966d40..c102c8fd 100644
+--- a/cmake/platforms/xbox.cmake
++++ b/cmake/platforms/xbox.cmake
+@@ -308,8 +308,8 @@ macro(package_platform)
+         )
+     endif()
+     target_link_libraries(scratch-everywhere PUBLIC
+-        ${NXDK_DIR}/lib/libnxdk_automount_d.lib
+-        ${NXDK_DIR}/lib/libnxdk_net.lib
++        ${NXDK_DIR}/lib/nxdk_automount_d.lib
++        ${NXDK_DIR}/lib/nxdk_net.lib
+     )
+     target_link_options(scratch-everywhere PRIVATE 
+         "-safeseh:no"                  # REQUIRED FOR BUNDLE
+diff --git a/cmake/recipes/nxdk.cmake b/cmake/recipes/nxdk.cmake
+index 28a0293b..7d1a434e 100644
+--- a/cmake/recipes/nxdk.cmake
++++ b/cmake/recipes/nxdk.cmake
+@@ -7,7 +7,7 @@ function(_recipe_nxdk_source)
+         set(_nxdk "$ENV{NXDK_DIR}")
+     else()
+         set(NXDK_REPO "https://github.com/xboxDev/nxdk.git")
+-        set(NXDK_REF "14d5ee97e73347c973f1f57b68b79ec08c9e77f2")
++        set(NXDK_REF "112f0f4a52076a6db1f8f67c6ca7b118cc9341e9")
+         if(CL_REQ_VERSION)
+             set(NXDK_REF "${CL_REQ_VERSION}")
+         endif()
+@@ -40,7 +40,7 @@ function(_recipe_nxdk_source)
+         message(FATAL_ERROR "CRITICAL: NXDK patches were NOT successfully applied! Aborting build.")
+     endif()
+ 
+-    if(NOT EXISTS "${_nxdk}/lib/libnxdk.lib" OR NOT EXISTS "${_nxdk}/lib/libnxdk_automount_d.lib" OR NOT EXISTS "${_nxdk}/lib/libxboxrt.lib" OR NOT EXISTS "${_nxdk}/lib/libnxdk_net.lib")
++    if(NOT EXISTS "${_nxdk}/lib/nxdk.lib" OR NOT EXISTS "${_nxdk}/lib/nxdk_automount_d.lib" OR NOT EXISTS "${_nxdk}/lib/xboxrt.lib" OR NOT EXISTS "${_nxdk}/lib/nxdk_net.lib")
+         message(STATUS "Building nxdk (this can take a while)...")
+         execute_process(
+             COMMAND make -j NXDK_ONLY=y
+diff --git a/cmake/renderers/xbox.cmake b/cmake/renderers/xbox.cmake
+index b66c7f59..69e8b7ce 100644
+--- a/cmake/renderers/xbox.cmake
++++ b/cmake/renderers/xbox.cmake
+@@ -8,5 +8,5 @@ if(NOT DEFINED SE_AUDIO_ENGINE_DEFAULT)
+ endif()
+ 
+ if(XBOX)
+-    target_link_libraries(renderer_interface INTERFACE ${NXDK_DIR}/lib/libpbkit.lib)
++    target_link_libraries(renderer_interface INTERFACE ${NXDK_DIR}/lib/pbkit.lib)
+ endif()
+diff --git a/scripts/build-xbox.sh b/scripts/build-xbox.sh
+index df50b2ef..0eede066 100644
+--- a/scripts/build-xbox.sh
++++ b/scripts/build-xbox.sh
+@@ -17,7 +17,7 @@ fi
+ 
+ # Use a project-local SDK: SE applies patches that other NXDK projects may not need.
+ export NXDK_DIR="$root/.cache/toolchains/nxdk"
+-nxdk_ref=14d5ee97e73347c973f1f57b68b79ec08c9e77f2
++nxdk_ref=112f0f4a52076a6db1f8f67c6ca7b118cc9341e9
+ if [[ ! -d "$NXDK_DIR/.git" ]]; then
+     mkdir -p "$(dirname "$NXDK_DIR")"
+     git clone https://github.com/XboxDev/nxdk.git "$NXDK_DIR"
+diff --git a/source/runtime/bytecode_executor.cpp b/source/runtime/bytecode_executor.cpp
+index c01b421b..a6532350 100644
+--- a/source/runtime/bytecode_executor.cpp
++++ b/source/runtime/bytecode_executor.cpp
+@@ -1856,7 +1856,7 @@ void BytecodeExecutor::runThread(BytecodeThread &thread) {
+     }
+ 
+ done:;
+-#if defined(__XBOX__)
++#ifdef SE_XBOX_TRACE_JIT_EXEC
+     if (thread.finished && !thread.statsReported) {
+         thread.statsReported = true;
+         const std::string spriteName = thread.sprite ? thread.sprite->name : "<unknown>";

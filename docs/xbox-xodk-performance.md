@@ -1,5 +1,19 @@
 # XODK performance in xemu
 
+## Appel on the December 30 SDK revisions
+
+The XODK release build held all 720 measured game frames for two refreshes each. The NXDK comparison build also averaged about 30 FPS with per-script logging disabled, with 53 frames held for one or three refreshes. Both runs collected two apples in Level 1. The earlier XODK v0.1.3 release with the same pacing change also recorded 720 evenly spaced intervals.
+
+| SDK and build | Displayed FPS | 1 refresh | 2 refreshes | 3 refreshes | 9–10 refreshes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| XODK v0.1.15, current port | 30.00 | 0 | 720 | 0 | 0 |
+| NXDK `112f0f4a`, comparison build, per-script logging off | 30.27 | 33 | 673 | 20 | 0 |
+| Same NXDK build with its historical logging default | 6.58 | 0 | 0 | 0 | 157 |
+
+Each row covers one 24-second measurement during the same scripted movement in xemu 0.16.4. FPS uses guest refresh intervals. The NXDK logging-on run finished near spawn with zero apples. The two ports use different game schedulers and compilers, so this measures the complete builds. [Scanout samples (gzipped TSV)](benchmarks/xbox-xodk/appel-sdk-refresh-20261230.tsv.gz)
+
+The current port used LLVM 21.1.8 and [XODK v0.1.15](https://github.com/kooscode/xodk/releases/tag/v0.1.15). For NXDK, start at the pre-port game commit `62dc1840` and apply the [baseline compatibility patch](benchmarks/xbox-xodk/nxdk-baseline.patch) and the [December SDK patch](benchmarks/xbox-xodk/nxdk-112f0f4a.patch). The latter selects [NXDK `112f0f4a`](https://github.com/XboxDev/nxdk/commit/112f0f4a52076a6db1f8f67c6ca7b118cc9341e9), uses its renamed libraries and disables completed-script logging by default. Build with LLVM 23.1.2, native Xbox rendering, windowing and audio, forced 480p, and downloads, cloud variables and DECtalk disabled. Both SDKs used release builds with frame profiling off.
+
 ## Appel movement after the XODK port
 
 In the unprofiled Level 1 release test, the previous build had 35 uneven frame intervals in 24 seconds. The updated build held every one of its 720 measured intervals for exactly two display refreshes. Both runs collected two apples and finished at the same jump.

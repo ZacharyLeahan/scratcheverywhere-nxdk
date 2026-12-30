@@ -1,6 +1,6 @@
 # Building Scratch Everywhere for the original Xbox
 
-The Xbox target uses Kooscode's XODK v0.1.3 and the native NV2A renderer. The build helper checks out the SDK source through the [ZacharyLeahan fork](https://github.com/ZacharyLeahan/xodk) at `2df93fdfee59cebdd8bd8b043d60eb8066aee16b`. It pairs those sources with the checksum-verified target libraries from the [matching SDK release](https://github.com/kooscode/xodk/releases/tag/v0.1.3).
+The Xbox target uses Kooscode's XODK v0.1.15 and the native NV2A renderer. The build helper checks out the SDK source through the [ZacharyLeahan fork](https://github.com/ZacharyLeahan/xodk) at `f4a654822dfb8e008c4cf9ae75f8dfd6cadeb729`. It pairs those sources with the checksum-verified target libraries from the [matching SDK release](https://github.com/kooscode/xodk/releases/tag/v0.1.15).
 
 ## Native build
 
