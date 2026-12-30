@@ -89,8 +89,26 @@ bool Emitter::boxedNumberNonNan(BytecodeIndex pc) const {
     return def.op == BytecodeJitIR::Op::Convert && def.bc == BytecodeOp::ConvertNumberToValue && !def.args.empty() && valueNonNan(def.args[0]);
 }
 
+static bool onlyReadsVariable(BytecodeOp op) {
+    switch (op) {
+    case BytecodeOp::PushVarNumber:
+    case BytecodeOp::PushVarValue:
+    case BytecodeOp::PushVarString:
+    case BytecodeOp::PushVarBoolean:
+    case BytecodeOp::LetterOfVar:
+    case BytecodeOp::LengthOfVar:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool Emitter::emit() {
     const size_t count = chunk_.instructions.size();
+#ifdef __XBOX__
+    constexpr size_t maxJitInstructions = 2000; // FIXME: tune for Xbox RAM constraints
+    if (count > maxJitInstructions) return giveUp("chunk too large for JIT: " + std::to_string(count));
+#endif
     prepareHir();
     computeInlinable();
 
@@ -107,6 +125,16 @@ bool Emitter::emit() {
             code_.promoted.push_back(static_cast<uint32_t>(variable));
         }
     }
+    std::vector<uint8_t> stored(code_.promoted.size(), 0);
+    for (BytecodeIndex pc = 0; pc < count; pc++) {
+        if (!plan_.supported[pc]) continue;
+        const BytecodeInstruction &instr = chunk_.instructions[pc];
+        const int64_t variable = plan_.promotedVariable(instr);
+        if (variable < 0 || static_cast<size_t>(variable) >= promotedIndex_.size() || onlyReadsVariable(instr.op)) continue;
+        stored[promotedIndex_[variable]] = 1;
+    }
+    for (uint32_t k = 0; k < stored.size(); k++)
+        if (stored[k]) code_.storedVariables.push_back(k);
     if (code_.promoted.size() > maxPromoted) return giveUp("too many variables kept in slots: " + std::to_string(code_.promoted.size()));
 
     code_.strictNaN.assign(code_.promoted.size(), 0);
@@ -120,9 +148,16 @@ bool Emitter::emit() {
     }
 
     code_.constantIsNumber.assign(chunk_.constants.size() + 1, 0);
+    code_.constantNumberKind.assign(chunk_.constants.size() + 1, 2);
+    code_.constantNotNumeric.assign(chunk_.constants.size() + 1, 0);
+    code_.constantCompareNumber.assign(chunk_.constants.size() + 1, 0);
     for (size_t i = 0; i < chunk_.constants.size(); i++) {
         const Value &constant = chunk_.constants[i];
         code_.constantIsNumber[i] = !constant.isString() && (constant.isRealNumber() || constant.isStringTyped());
+        code_.constantNumberKind[i] = constant.isRealNumber() ? 0 : (constant.isStringTyped() && !constant.isString()) ? 1
+                                                                                                                       : 2;
+        code_.constantNotNumeric[i] = constant.isString() && !constant.isNumeric();
+        code_.constantCompareNumber[i] = code_.constantIsNumber[i] || numericTextConstant(constant);
     }
 
     for (BytecodeIndex pc = 0; pc < count; pc++) {
@@ -153,7 +188,16 @@ bool Emitter::emit() {
     c_ = lir::createCompiler(ops_);
     if (c_ == nullptr) return false;
 
-    lir::emitEnter(c_, LIR_ARGS2(W, P, W), 5, 6, firstPin + maxPins + 1, 0);
+    findRegions();
+    const bool secondInRegisters = secondListInRegisters && std::any_of(regions_.begin(), regions_.end(), [](const Region &region) { return region.secondList >= 0; });
+    planLoops();
+    lir::Int scratchRegisters = 5, savedRegisters = secondInRegisters ? 8 : 6, floatRegisters = firstPin + maxPins + 1;
+    for (const auto &[head, loop] : loops_) {
+        scratchRegisters = std::max(scratchRegisters, loop.scratchRegisters);
+        savedRegisters = std::max(savedRegisters, loop.savedRegisters);
+        floatRegisters = std::max(floatRegisters, loop.floatRegisters);
+    }
+    lir::emitEnter(c_, LIR_ARGS2(W, P, W), scratchRegisters, savedRegisters, floatRegisters, 0);
 
     lir::emitOp1(c_, lir::MOV, lir::R0, 0, lir::S0, 0);
     lir::emitOp1(c_, lir::MOV, lir::R1, 0, lir::S1, 0);
@@ -173,13 +217,16 @@ bool Emitter::emit() {
         lir::emitOp1(c_, lir::MOV, lir::S3, 0, lir::IMM, 0x7ffffff0);
         lir::emitOp1(c_, lir::MOV, lir::S4, 0, lir::IMM, 0x10);
         lir::emitOp1(c_, lir::MOV, lir::S5, 0, lir::IMM, 0x7ffffff0);
+        if (secondInRegisters) {
+            lir::emitOp1(c_, lir::MOV, lir::S6, 0, lir::IMM, 0x10);
+            lir::emitOp1(c_, lir::MOV, lir::S7, 0, lir::IMM, 0x7ffffff0);
+        }
     }
     lir::emitOp1(c_, lir::MOV32, lir::S2, 0, lir::IMM, pollInterval());
     code_.entryTable.assign(plan_.entryPcs.size(), nullptr);
     lir::emitOp1(c_, lir::MOV, lir::R1, 0, lir::IMM, reinterpret_cast<lir::Word>(code_.entryTable.data()));
     lir::emitIJump(c_, lir::JUMP, lir::MEM2(lir::R1, lir::S1), lir::WORD_SHIFT);
 
-    findRegions();
     surveyLowering();
 
     blockLabels_.assign(hir_.function.blocks.size(), nullptr);
@@ -200,6 +247,15 @@ bool Emitter::emit() {
         const BytecodeJitIR::Block &block = hir_.function.blocks[blockId];
         if (!block.reachable) continue;
         if (blockId < lowerSkip_.size() && lowerSkip_[blockId]) continue;
+        if (const auto loop = loops_.find(block.startPc); loop != loops_.end()) {
+            active_ = nullptr;
+            loop->second.emit();
+            havePrevious = false;
+        } else if (const auto inner = loopHeads_.find(block.startPc); inner != loopHeads_.end()) {
+            active_ = nullptr;
+            lir::setLabel(lir::emitJump(c_, lir::JUMP), inner->second->entry);
+            havePrevious = false;
+        }
         if (lowerBlock(blockId)) {
             lowered_++;
             havePrevious = false;
@@ -238,6 +294,18 @@ bool Emitter::emit() {
         }
     }
 
+    for (auto &[head, loop] : loopHeads_) {
+        const BytecodeJitIR::BlockId id = blockStartingAt(head);
+        lir::Label *&label = blockLabels_[id];
+        if (label == nullptr) {
+            lir::freeCompiler(c_);
+            c_ = nullptr;
+            return giveUp("a fast loop has no normal version");
+        }
+        loop->normal = startsInsideRegion(id) ? emitRegionEntry(id, label) : label;
+        label = loop->entry;
+    }
+
     if (stateUnknown_) {
         lir::freeCompiler(c_);
         c_ = nullptr;
@@ -267,6 +335,16 @@ bool Emitter::emit() {
     callHelper(reinterpret_cast<void *>(&Runtime::jitLeave), LIR_ARGS2(W, P, W));
     lir::emitReturn(c_, lir::MOV, lir::R0, 0);
 
+    for (const auto &[target, jumps] : pendingInside_) {
+        if (blockLabels_[target] == nullptr) {
+            lir::freeCompiler(c_);
+            c_ = nullptr;
+            return giveUp("a fast loop leaves to a missing block");
+        }
+        lir::Label *entry = emitRegionEntry(target, blockLabels_[target]);
+        for (lir::Jump *jump : jumps)
+            lir::setLabel(jump, entry);
+    }
     for (auto &[jump, target] : pending_) {
         if (target == BytecodeJitIR::noBlock || target >= blockLabels_.size() || blockLabels_[target] == nullptr) {
             lir::freeCompiler(c_);
@@ -275,6 +353,9 @@ bool Emitter::emit() {
         }
         lir::setLabel(jump, blockLabels_[target]);
     }
+
+    for (auto &[jump, head] : pendingNormal_)
+        lir::setLabel(jump, loopHeads_.at(head)->normal);
 
     for (auto &[jump, region] : pendingBody_)
         lir::setLabel(jump, region->body);
@@ -324,8 +405,22 @@ bool Emitter::emit() {
         c_ = nullptr;
         return false;
     }
+    code_.machineBytes = c_->machineSize;
+    liveCodeBytes().fetch_add(code_.machineBytes, std::memory_order_relaxed);
     code_.ops = &ops_;
     code_.fn = reinterpret_cast<lir::Word (*)(Context *, lir::Word)>(code_.machine);
+    if (profPcs_ && ops_.labelAddress != nullptr) {
+        if (const char *dump = std::getenv("SE_LIR_DUMP")) {
+            char name[512];
+            std::snprintf(name, sizeof name, "%s.pcs.%lx", dump, static_cast<unsigned long>(reinterpret_cast<uintptr_t>(code_.machine)));
+            if (FILE *out = std::fopen(name, "w")) {
+                std::fprintf(out, "# %zu\n", chunk_.instructions.size());
+                for (const auto &entry : pcLabels_)
+                    std::fprintf(out, "%u %lx\n", entry.first, static_cast<unsigned long>(ops_.labelAddress(entry.second)));
+                std::fclose(out);
+            }
+        }
+    }
     for (size_t i = 0; i < plan_.entryPcs.size(); i++) {
         code_.entryTable[i] = ops_.labelAddress != nullptr ? reinterpret_cast<void *>(ops_.labelAddress(c_->entryLabels[i])) : nullptr;
     }

@@ -1,136 +1,148 @@
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <malloc.h>
+
 #include <log.hpp>
 #include <os.hpp>
-#include <direct.h>
-#include <xodk/console/storage.h>
-#include <xodk/graphics/video.h>
-#include <xodk/network/network.h>
-#include <xodk/runtime/memory.h>
+#include <xodk.hpp>
 #include <xodk/title/title.h>
 
 extern "C" const unsigned long xodk_main_thread_stack_size = 512 * 1024;
 
 namespace OS {
-bool toExit = false;
-bool loadedSettings = false;
-bool isExpanded = false;
-std::string *customProjectsPath = nullptr;
-} // namespace OS
 
-static bool initNetworking() {
-    if (xodk_network_is_started()) return true;
-    xodk_ipv4_settings settings{};
-    settings.mode = XODK_NETWORK_DHCP;
-    const auto result = xodk_network_initialize(&settings);
-    if (result != XODK_NETWORK_INITIALIZE_SUCCESS) {
-        Log::logWarning(xodk_network_describe_initialize_result(result));
-        return false;
-    }
-    Log::initNetworkTrace();
-    return true;
-}
-
-static OS::SystemAction systemAction = OS::SystemAction::None;
-
-void OS::requestSystemAction(SystemAction action) {
+static SystemAction systemAction = SystemAction::None;
+void requestSystemAction(SystemAction action) {
     systemAction = action;
     toExit = true;
 }
 
-bool OS::init() {
-    xodk_video_set_mode(640, 480, 32, XODK_VIDEO_DEFAULT_REFRESH_HZ);
+bool toExit = false;
+bool loadedSettings = false;
+std::string *customProjectsPath = nullptr;
 
-    // Verify D: is mounted
-    if (!xodk_console_is_drive_mounted('D')) {
-        Log::logError("D: mount failure!\n");
+bool init() {
+    // Provide the SDK's text screen before networking and the renderer start.
+    if (xodk::graphics::video::SetMode(640, 480, 32, 0)) {
+        xodk::debug::screen::Clear();
+    } else {
+        Log::logWarning("Could not initialize the Xbox startup text screen.");
+    }
+    Log::log("Initializing Xbox platform...");
+    xodk::console::storage::MountHardDiskDrives();
+
+    std::error_code error;
+    std::filesystem::create_directories(getConfigFolderLocation(), error);
+    if (error) {
+        Log::logError("Failed to create Xbox configuration directory: " + error.message());
         return false;
     }
 
-    // Mount C:
-    if (!xodk_console_is_drive_mounted('C')) {
-        bool ret = xodk_console_mount_drive('C', "\\Device\\Harddisk0\\Partition2\\");
-        if (!ret) {
-            Log::logError("C: mount failure!\n");
-            return false;
-        }
+    MemoryStats memory;
+    if (getMemoryStats(memory)) {
+        constexpr size_t mib = 1024 * 1024;
+        Log::log("Detected RAM: " + std::to_string(memory.totalBytes / mib) +
+                 " MiB; available: " + std::to_string(memory.availableBytes / mib) +
+                 " MiB; configuration: " + (isEnhancedPlatform() ? "expanded" : "standard 64 MiB"));
+    } else {
+        Log::logWarning("Xbox memory statistics are unavailable.");
     }
 
-    // Mount E:
-    if (!xodk_console_is_drive_mounted('E')) {
-        bool ret = xodk_console_mount_drive('E', "\\Device\\Harddisk0\\Partition1\\");
-        if (!ret) {
-            Log::logError("E: mount failure!\n");
-            return false;
-        }
-    }
+#ifdef USE_BUNDLE
+    Log::log("Assets: embedded ROMFS.");
+#else
+    Log::log("Assets: disk-backed, rooted at " + getRomFSLocation());
+#endif
 
-    _mkdir("E:\\ScratchEverywhere");
-    remove("E:\\ScratchEverywhere\\debug.txt");
-
-    Log::log("OS initialized.");
-
-    // Expanded-RAM detection must not depend on the optional heap override.
-    isExpanded = xodk_runtime_get_total_memory_bytes() > 64u * 1024u * 1024u;
-
-    initNetworking();
+    // Networking failure must not prevent local projects from running.
+    initWifi();
+    Log::log("Xbox platform initialized.");
     return true;
 }
 
-void OS::deinit() {
-#ifdef SE_XBOX_TRACE_LOG_HOST
+void deinit() {
+    delete customProjectsPath;
+    customProjectsPath = nullptr;
     Log::closeNetworkTrace();
-#endif
-    xodk_network_shutdown();
+    xodk::network::Shutdown();
     if (systemAction == SystemAction::None) return;
-    fflush(NULL);
+    std::fflush(nullptr);
     if (systemAction == SystemAction::Launcher) xodk_title_launch("E:\\Dashboard\\default.xbe", nullptr);
     if (systemAction == SystemAction::Shutdown) xodk_title_power_off();
     xodk_title_reboot();
 }
 
-std::string OS::getPlatform() {
-    return "Xbox";
-}
-
-bool OS::isEnhancedPlatform() {
-    return isExpanded;
-}
-
-std::string OS::getFilesystemRootPrefix() {
+std::string getFilesystemRootPrefix() {
     return "D:\\";
 }
 
-std::string OS::getConfigFolderLocation() {
-    return getScratchFolderLocation();
+std::string getRomFSLocation() {
+#ifdef USE_BUNDLE
+    return "";
+#else
+    return "D:\\";
+#endif
 }
 
-std::string OS::getScratchFolderLocation() {
-    const std::string custom = getCustomScratchFolderLocation();
-    if (!custom.empty()) return custom;
+std::string getConfigFolderLocation() {
     return "E:\\ScratchEverywhere\\";
 }
 
-std::string OS::getRomFSLocation() {
-#ifdef USE_BUNDLE
-    return "";
-#endif
-    return "D:\\romfs\\";
+std::string getScratchFolderLocation() {
+    return getConfigFolderLocation();
 }
 
-bool OS::isOnline() {
-    if (!xodk_network_is_started()) return false;
-    xodk_network_interface_addresses addresses{};
-    xodk_network_get_addresses(&addresses);
-    return addresses.link_up && addresses.address.octets[0] != 0;
+std::string getPlatform() {
+    return "Xbox";
 }
 
-bool OS::initWifi() {
-    return initNetworking();
+bool getMemoryStats(MemoryStats &out) {
+    out = {};
+    out.totalBytes = xodk::runtime::memory::GetTotalMemoryBytes();
+    out.availableBytes = xodk::runtime::memory::GetAvailableMemoryBytes();
+
+    // Xbox titles share the console RAM with the kernel and device allocations.
+    out.processBytes = out.totalBytes - std::min(out.availableBytes, out.totalBytes);
+    const struct mallinfo heap = mallinfo();
+    out.heapInUse = heap.uordblks;
+    out.heapReserved = heap.arena + heap.hblkhd;
+    return out.totalBytes != 0;
 }
 
-void OS::deInitWifi() {
-    return;
+bool isEnhancedPlatform() {
+    return xodk::runtime::memory::GetTotalMemoryBytes() > 64u * 1024u * 1024u;
 }
 
-std::string OS::getUsername() {
+bool isOnline() {
+    return xodk::network::IsStarted() &&
+           xodk::network::GetAddresses().address != xodk::network::ANY_ADDRESS;
+}
+
+bool initWifi() {
+    Log::log("Initializing Xbox network...");
+    const auto result = xodk::network::Initialize(nullptr);
+    if (result != xodk::network::InitializeResult::SUCCESS) {
+        Log::logWarning(std::string("Xbox network initialization failed: ") +
+                        xodk::network::DescribeInitializeResult(result));
+        return false;
+    }
+
+    Log::initNetworkTrace();
+    const auto addresses = xodk::network::GetAddresses();
+    Log::log("IP address.. " + xodk::network::FormatAddress(addresses.address));
+    Log::log("Netmask..... " + xodk::network::FormatAddress(addresses.subnetMask));
+    Log::log("Gateway..... " + xodk::network::FormatAddress(addresses.gateway));
+    Log::log("Xbox network initialized successfully.");
+    return true;
+}
+
+void deInitWifi() {
+    // The title owns the shared network; individual requests do not.
+}
+
+std::string getUsername() {
     return "Player";
 }
+
+} // namespace OS

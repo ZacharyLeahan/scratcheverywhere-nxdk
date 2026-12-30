@@ -22,14 +22,13 @@
 
 #ifdef __XBOX__
 #include <direct.h>
-#include <mutex>
-#include <SDL3/SDL_timer.h>
-#include <xodk/debug/output.h>
+#include <platforms/xbox/compat.hpp>
 #ifdef SE_XBOX_TRACE_LOG_HOST
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <runtime/udp_trace.hpp>
 #endif
 #endif
 
@@ -102,9 +101,10 @@ void Log::deleteLogFile() {
     }
 }
 #elif defined(__XBOX__)
-static std::mutex logMutex;
+static CRITICAL_SECTION log_cs;
 static std::string lastLogWarning;
 static std::string lastLogError;
+static bool log_cs_inited = false;
 
 #ifdef SE_XBOX_TRACE_LOG_HOST
 static int trace_socket = -1;
@@ -114,8 +114,9 @@ static unsigned trace_sequence = 0;
 
 void Log::initNetworkTrace() {
 #ifdef SE_XBOX_TRACE_LOG_HOST
-    // Early logs precede network initialization. Only the networking owner enables UDP.
-    std::lock_guard<std::mutex> lock(logMutex);
+    // The first log predates network initialization. Only the networking owner enables UDP.
+    if (!log_cs_inited) return;
+    EnterCriticalSection(&log_cs);
     if (trace_socket < 0) {
         const int candidate = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (candidate >= 0) {
@@ -129,42 +130,40 @@ void Log::initNetworkTrace() {
             }
         }
     }
+    LeaveCriticalSection(&log_cs);
 #endif
 }
 
 void Log::closeNetworkTrace() {
 #ifdef SE_XBOX_TRACE_LOG_HOST
-    std::lock_guard<std::mutex> lock(logMutex);
+    if (!log_cs_inited) return;
+    EnterCriticalSection(&log_cs);
     if (trace_socket >= 0) close(trace_socket);
     trace_socket = -1;
+    LeaveCriticalSection(&log_cs);
 #endif
 }
-static inline void com1_puts(const char *str) {
-    while (*str) {
-        if (*str == '\n') {
-            __asm__ __volatile__("outb %0, %1" : : "a"((uint8_t)'\r'), "Nd"((uint16_t)0x3F8));
-        }
-        __asm__ __volatile__("outb %0, %1" : : "a"((uint8_t)*str), "Nd"((uint16_t)0x3F8));
-        str++;
-    }
-}
 
+void Log::pollNetworkTrace() {
+}
 #ifndef SE_XBOX_LOG_TO_DISK
 #define SE_XBOX_LOG_TO_DISK 1
 #endif
 
 static void xbox_append_log(const char *prefix, const std::string &msg) {
-    std::lock_guard<std::mutex> lock(logMutex);
+    if (!log_cs_inited) {
+        InitializeCriticalSection(&log_cs);
+        log_cs_inited = true;
+    }
+    EnterCriticalSection(&log_cs);
+    // Screen logging is for bring-up only: the GPU owns presentation afterward.
+    const bool startupScreen = xodk::graphics::gpu::GetFrontBuffer() == nullptr;
     if (prefix && strlen(prefix) > 0) {
-        xodk_debug_output_print("%s %s\n", prefix, msg.c_str());
-        com1_puts(prefix);
-        com1_puts(" ");
-        com1_puts(msg.c_str());
-        com1_puts("\n");
+        xodk::debug::output::Print("%s %s\n", prefix, msg.c_str());
+        if (startupScreen) xodk::debug::screen::Print("%s %s\n", prefix, msg.c_str());
     } else {
-        xodk_debug_output_print("%s\n", msg.c_str());
-        com1_puts(msg.c_str());
-        com1_puts("\n");
+        xodk::debug::output::Print("%s\n", msg.c_str());
+        if (startupScreen) xodk::debug::screen::Print("%s\n", msg.c_str());
     }
 #if SE_XBOX_LOG_TO_DISK
     _mkdir("E:\\ScratchEverywhere");
@@ -182,16 +181,16 @@ static void xbox_append_log(const char *prefix, const std::string &msg) {
 #ifdef SE_XBOX_TRACE_LOG_HOST
     if (trace_socket >= 0) {
         // Keep datagrams small and never make logging wait for a receiver.
-        char packet[1024];
-        const int size = snprintf(packet, sizeof(packet), "<SE-UDP seq=%u tick=%lu> %s %s",
-                                  trace_sequence++, static_cast<unsigned long>(SDL_GetTicks()), prefix ? prefix : "", msg.c_str());
-        if (size > 0) {
-            const size_t length = static_cast<size_t>(size) < sizeof(packet) ? static_cast<size_t>(size) : sizeof(packet) - 1;
+        char packet[se::telemetry::kUdpTraceMaxPacketBuffer];
+        size_t length = 0;
+        if (se::telemetry::formatUdpTracePacket(
+                packet, sizeof(packet), trace_sequence++, GetTickCount(), prefix ? prefix : "", msg.c_str(), &length)) {
             (void)sendto(trace_socket, packet, length, MSG_DONTWAIT,
                               reinterpret_cast<const sockaddr *>(&trace_destination), sizeof(trace_destination));
         }
     }
 #endif
+    LeaveCriticalSection(&log_cs);
 }
 
 extern "C" void _xbox_assert(char const *const expression, char const *const file_name, char const *const function_name, unsigned long line) {
@@ -202,7 +201,7 @@ extern "C" void _xbox_assert(char const *const expression, char const *const fil
              file_name ? file_name : "",
              line);
     xbox_append_log("<ASSERT>", buf);
-    SDL_Delay(200);
+    Sleep(200);
     __asm__("cli\n1:\nhlt\njmp 1b\n");
 }
 

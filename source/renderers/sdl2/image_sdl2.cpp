@@ -24,8 +24,8 @@ void Image_SDL2::render(ImageRenderParams &params) {
     const bool &centered = params.centered;
     SDL_RendererFlip flip = params.flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
 
-    const float floatW = imgData.width / imgData.scale * scale;
-    const float floatH = imgData.height / imgData.scale * scale;
+    const float floatW = imgData.width / imgData.scale * scale * params.stretchX;
+    const float floatH = imgData.height / imgData.scale * scale * params.stretchY;
     const float floatX = centered ? x - (floatW / 2.0f) : x;
     const float floatY = centered ? y - (floatH / 2.0f) : y;
 
@@ -151,8 +151,12 @@ void *Image_SDL2::getNativeTexture() {
 }
 
 nonstd::expected<void, std::string> Image_SDL2::setInitialTexture() {
+    SDL_PixelFormatEnum format = imgData.format == ImageFormat::RGBA4 ? SDL_PIXELFORMAT_RGBA4444 : imgData.format == ImageFormat::RGB565 ? SDL_PIXELFORMAT_RGB565
+                                                                                                                                         : SDL_PIXELFORMAT_RGBA32;
+
 #ifdef __PS4__ // PS4 magic to prevent white everywhere
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom(imgData.pixels, imgData.width, imgData.height, 32, imgData.pitch, SDL_PIXELFORMAT_RGBA32);
+               // errr i hope this works with the new image formats, though PS4 doesn't use SDL2 anymore so ig it's fine if it doesn't?
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom(imgData.pixels, imgData.width, imgData.height, 32, imgData.pitch, format);
 
     if (!surface) {
         return nonstd::make_unexpected("Failed to create surface: " + std::string(SDL_GetError()));
@@ -170,13 +174,14 @@ nonstd::expected<void, std::string> Image_SDL2::setInitialTexture() {
     texture = SDL_CreateTextureFromSurface(sdlRenderer, surface);
     SDL_FreeSurface(surface);
 #else
-    texture = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, imgData.width, imgData.height);
+    texture = SDL_CreateTexture(sdlRenderer, format, SDL_TEXTUREACCESS_STATIC, imgData.width, imgData.height);
 #endif
     if (!texture) {
         return nonstd::make_unexpected("Failed to create texture: " + std::string(SDL_GetError()));
     }
 
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    if (smoothScaling) SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);
 
 #ifndef __PS4__
     if (SDL_UpdateTexture(texture, nullptr, imgData.pixels, imgData.pitch) < 0) {
@@ -187,6 +192,12 @@ nonstd::expected<void, std::string> Image_SDL2::setInitialTexture() {
     discardColorData();
 
     return {};
+}
+
+bool Image_SDL2::setSmooth(bool on) {
+    smoothScaling = on;
+    if (texture) SDL_SetTextureScaleMode(texture, on ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+    return true;
 }
 
 nonstd::expected<void, std::string> Image_SDL2::refreshTexture() {
@@ -205,7 +216,7 @@ Image_SDL2::Image_SDL2(std::string filePath, ZipArchive *zip, bool bitmapHalfQua
         maxTextureSize = {info.max_texture_width, info.max_texture_height};
     }
 
-    const auto initResult = init(filePath, zip, bitmapHalfQuality, scale);
+    const auto initResult = initCached(filePath, zip, bitmapHalfQuality, scale);
     if (!initResult.has_value()) {
         error = initResult.error();
         return;
@@ -223,7 +234,7 @@ Image_SDL2::Image_SDL2(std::string filePath, bool fromScratchProject, bool bitma
         maxTextureSize = {info.max_texture_width, info.max_texture_height};
     }
 
-    const auto initResult = init(filePath, fromScratchProject, bitmapHalfQuality, scale);
+    const auto initResult = initCached(filePath, fromScratchProject, bitmapHalfQuality, scale);
     if (!initResult.has_value()) {
         error = initResult.error();
         return;

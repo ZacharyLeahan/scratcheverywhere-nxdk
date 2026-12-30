@@ -18,7 +18,12 @@ with tempfile.TemporaryDirectory(prefix='xbox-costume-cache-') as tmp:
 #include <string>
 #include <unordered_map>
 #include <vector>
-namespace Math { double jsRound(double n) { return std::floor(n + 0.5); } }
+namespace Math { double jsRound(double n) { return std::floor(n + 0.5); }
+size_t wrapIndex(double n, size_t count) {
+    if (!count || !std::isfinite(n)) return 0;
+    const double wrapped = std::fmod(n, count);
+    return static_cast<size_t>(wrapped < 0 ? wrapped + count : wrapped);
+} }
 static bool s_costumeCacheDirty = true;
 struct Image { int width=30,height=40; float x=0,y=0; unsigned freeTimer=30; const unsigned maxFreeTimer=30;
 int getWidth(){return width;} int getHeight(){return height;}

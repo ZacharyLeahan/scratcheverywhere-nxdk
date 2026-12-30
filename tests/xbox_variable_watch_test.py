@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real watch header with a controlled clock and stage (ASan/UBSan)."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,13 +12,13 @@ parser.add_argument("--json-include", type=Path)
 args = parser.parse_args()
 json_include = args.json_include
 if json_include is None:
-    cache = ROOT / "build-xbox/CMakeCache.txt"
+    cache = ROOT / os.environ.get("BUILD_DIR", "build-xodk") / "CMakeCache.txt"
     if cache.exists():
         for line in cache.read_text().splitlines():
-            if line.startswith("nlohmann_json_SOURCE_DIR:STATIC="):
-                json_include = Path(line.split("=", 1)[1]) / "include"
-if json_include is None or not (json_include / "nlohmann/json.hpp").exists():
-    parser.error("configure the Xbox build first, or pass --json-include with nlohmann/json.hpp")
+            if line.startswith("yyjson_SOURCE_DIR:STATIC="):
+                json_include = Path(line.split("=", 1)[1]) / "src"
+if json_include is None or not (json_include / "yyjson.h").exists():
+    parser.error("configure the Xbox build first, or pass --json-include with yyjson.h")
 
 with tempfile.TemporaryDirectory(prefix="xbox-variable-watch-") as directory:
     work = Path(directory)
@@ -32,7 +33,7 @@ inline Uint64 SDL_GetTicks() { return testTick; }
 #include <map>
 #include <string>
 #include <vector>
-#include <nlohmann/json.hpp>
+#include <se_json.hpp>
 struct Variable { std::string name, value; };
 struct Stage {
     std::map<std::string, Variable> variables;
@@ -100,17 +101,17 @@ int main() {
     XboxVariableWatch::sample();
 #ifdef SE_XBOX_TRACE_WATCH_VARIABLES_ENABLED
     assert(Log::lines.size() == 1);
-    auto first = nlohmann::json::parse(Log::lines[0].substr(12));
-    assert(first["sample"] == 0 && first["tick_ms"] == 1000);
-    assert(first["variables"]["PLAYER X"] == "12.5");
-    assert(first["variables"]["LEVEL #"] == "2");
+    auto first = sejson::Mut::parse(Log::lines[0].substr(12));
+    assert(first["sample"].get<int>() == 0 && first["tick_ms"].get<int>() == 1000);
+    assert(first["variables"]["PLAYER X"].get<std::string>() == "12.5");
+    assert(first["variables"]["LEVEL #"].get<std::string>() == "2");
     assert(first["variables"]["MISSING"].is_null());
-    assert(first["variables"]["BAD"] == "\xef\xbf\xbd");
+    assert(first["variables"]["BAD"].get<std::string>() == "\xef\xbf\xbd");
     assert(std::stod(first["variables"]["sprite:frog:x"].get<std::string>()) == frog.xPosition);
     assert(std::stod(first["variables"]["sprite:frog:y"].get<std::string>()) == -0.125);
-    assert(first["variables"]["sprite:frog:costume"] == "3");
+    assert(first["variables"]["sprite:frog:costume"].get<std::string>() == "3");
     assert(std::stod(first["variables"]["sprite:frog:direction"].get<std::string>()) == 180);
-    assert(first["variables"]["sprite:frog:visible"] == "true");
+    assert(first["variables"]["sprite:frog:visible"].get<std::string>() == "true");
     assert(first["variables"]["sprite:missing:x"].is_null());
     assert(first["variables"]["sprite:clone:x"].is_null());
     assert(first["variables"]["sprite:frog:unknown"].is_null());
@@ -124,9 +125,9 @@ int main() {
     assert(Log::lines.size() == 1);
     testTick = 1200; XboxVariableWatch::sample();
     assert(Log::lines.size() == 2);
-    auto second = nlohmann::json::parse(Log::lines.back().substr(12));
-    assert(second["sample"] == 1 && second["tick_ms"] == 1200);
-    assert(second["variables"]["PLAYER X"] == "13");
+    auto second = sejson::Mut::parse(Log::lines.back().substr(12));
+    assert(second["sample"].get<int>() == 1 && second["tick_ms"].get<int>() == 1200);
+    assert(second["variables"]["PLAYER X"].get<std::string>() == "13");
     Scratch::stageSprite = nullptr;
     testTick = 1300; XboxVariableWatch::sample();
     assert(Log::lines.size() == 2);
@@ -140,11 +141,11 @@ int main() {
     }
     assert(Log::lines.size() == 4097); // 4096 samples, then one limit marker.
     assert(BlockExecutor::reads == 4096 * 4);
-    assert(nlohmann::json::parse(Log::lines[4095].substr(12))["sample"] == 4095);
+    assert(sejson::Mut::parse(Log::lines[4095].substr(12))["sample"].get<int>() == 4095);
     assert(Log::lines.back().find("limit reached") != std::string::npos);
     XboxVariableWatch::reset();
     testTick += 100; XboxVariableWatch::sample();
-    assert(nlohmann::json::parse(Log::lines.back().substr(12))["sample"] == 0);
+    assert(sejson::Mut::parse(Log::lines.back().substr(12))["sample"].get<int>() == 0);
     // Observer reads never replace or add to the source variables.
     assert(stage.variables.size() == 4);
     assert(stage.variables.at("x").value == "13");
@@ -154,10 +155,10 @@ int main() {
     frog.xPosition = 16.75; frog.yPosition = -9;
     frog.currentCostume = 3; frog.rotation = -90; frog.visible = false;
     testTick += 100; XboxVariableWatch::sample();
-    auto moved = nlohmann::json::parse(Log::lines.back().substr(12))["variables"];
+    auto moved = sejson::Mut::parse(Log::lines.back().substr(12))["variables"];
     assert(std::stod(moved["sprite:frog:x"].get<std::string>()) == 16.75);
     assert(std::stod(moved["sprite:frog:y"].get<std::string>()) == -9);
-    assert(moved["sprite:frog:costume"] == "4" && moved["sprite:frog:visible"] == "false");
+    assert(moved["sprite:frog:costume"].get<std::string>() == "4" && moved["sprite:frog:visible"].get<std::string>() == "false");
     assert(std::stod(moved["sprite:frog:direction"].get<std::string>()) == -90);
     assert(stage.variables.at("x").value == stageBefore);
     assert(frog.xPosition == 16.75 && frog.yPosition == -9 && !frog.visible);
@@ -165,16 +166,16 @@ int main() {
     frog.xPosition = std::numeric_limits<double>::quiet_NaN();
     frog.yPosition = std::numeric_limits<double>::infinity();
     testTick += 100; XboxVariableWatch::sample();
-    auto invalid = nlohmann::json::parse(Log::lines.back().substr(12))["variables"];
+    auto invalid = sejson::Mut::parse(Log::lines.back().substr(12))["variables"];
     assert(invalid["sprite:frog:x"].is_null() && invalid["sprite:frog:y"].is_null());
     stage.variables.emplace("literal", Variable{"sprite:frog:x", "literal stage value"});
     testTick += 100; XboxVariableWatch::sample();
-    auto literal = nlohmann::json::parse(Log::lines.back().substr(12))["variables"];
-    assert(literal["sprite:frog:x"] == "literal stage value");
+    auto literal = sejson::Mut::parse(Log::lines.back().substr(12))["variables"];
+    assert(literal["sprite:frog:x"].get<std::string>() == "literal stage value");
     frog.toDelete = true;
     testTick += 100; XboxVariableWatch::sample();
-    auto removed = nlohmann::json::parse(Log::lines.back().substr(12))["variables"];
-    assert(removed["sprite:frog:x"] == "literal stage value");
+    auto removed = sejson::Mut::parse(Log::lines.back().substr(12))["variables"];
+    assert(removed["sprite:frog:x"].get<std::string>() == "literal stage value");
     assert(removed["sprite:frog:costume"].is_null());
     assert(removed["sprite:frog:visible"].is_null());
     assert(stage.variables.at("literal").value == "literal stage value");
@@ -185,12 +186,14 @@ int main() {
 #endif
 }
 ''')
+    json_obj = work / "yyjson.o"
+    subprocess.run(["clang", "-O1", "-fsanitize=address,undefined", "-c", str(json_include / "yyjson.c"), "-o", str(json_obj)], check=True)
     for enabled in [False, True]:
         exe = work / ("watch-on" if enabled else "watch-off")
         subprocess.run([
             "clang++", "-std=c++17", "-D__XBOX__", "-fsanitize=address,undefined",
             *(["-DSE_XBOX_TRACE_WATCH_VARIABLES_ENABLED"] if enabled else []),
             "-I", str(work), "-I", str(ROOT / "include"), "-I", str(json_include),
-            str(source), "-o", str(exe),
+            str(source), str(json_obj), "-o", str(exe),
         ], check=True)
         subprocess.run([str(exe)], check=True)

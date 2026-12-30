@@ -12,7 +12,7 @@ function(_recipe_SDL2_system)
   if(CL_STATIC)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
-      pkg_check_modules(SDL2 IMPORTED_TARGET GLOBAL "--static" ${PKG_SPEC})
+      pkg_check_modules(SDL2 IMPORTED_TARGET GLOBAL ${PKG_SPEC})
     endif()
   else()
     if(NOT CMAKE_CROSSCOMPILING)
@@ -95,6 +95,8 @@ function(_recipe_SDL2_source)
     set(SDL2_PATCHES PATCHES
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/sdl2-ut-mir-destroywindow.patch"
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/sdl2-ut-mir-singleconnection.patch")
+  elseif(VITA)
+    set(SDL2_PATCHES PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/sdl2-vita-gxm-split-draws.patch")
   endif()
 
   cl_import_source(

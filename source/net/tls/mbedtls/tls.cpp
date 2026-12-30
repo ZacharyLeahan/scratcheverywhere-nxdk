@@ -2,13 +2,17 @@
 #include "network/tls/mbedtls_platform.h"
 #include "network/tls/random.h"
 #endif
+#include <cstdio>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/version.h>
-#include <cstdio>
+#include <net/ca_bundle.hpp>
 #include <net/tls.hpp>
 #include <timer.hpp>
+#if defined(__XBOX360__)
+extern "C" int mbedtls_hardware_poll(void *, unsigned char *, size_t, size_t *);
+#endif
 #if defined(SE_MBEDTLS_USER_CONFIG)
 #include <mbedtls/platform_time.h>
 #endif
@@ -24,6 +28,17 @@ struct BioCtx {
     SE_Socket &socket;
     int timeoutMs = 30000;
     bool timedOut = false;
+    Timer timer;
+
+    void begin(int timeout) {
+        timeoutMs = timeout;
+        timedOut = false;
+        timer.start();
+    }
+    int remaining() {
+        const auto elapsed = timer.getTimeMs();
+        return timeoutMs <= 0 || elapsed >= (uint64_t)timeoutMs ? 0 : timeoutMs - (int)elapsed;
+    }
 
     explicit BioCtx(SE_Socket &s) : socket(s) {}
 };
@@ -59,14 +74,18 @@ struct TlsStream::Impl {
 
 static int bioSend(void *ctx, const unsigned char *buf, size_t len) {
     auto *bio = static_cast<BioCtx *>(ctx);
-    int r = bio->socket.send(buf, len, bio->timeoutMs);
-    if (r < 0) return bio->socket.timedOut() ? MBEDTLS_ERR_SSL_WANT_WRITE : SE_TLS_ERR_SEND_FAILED;
+    int r = bio->socket.send(buf, len, bio->remaining());
+    if (r < 0 && bio->socket.timedOut()) {
+        bio->timedOut = true;
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    if (r < 0) return SE_TLS_ERR_SEND_FAILED;
     return r;
 }
 
 static int bioRecv(void *ctx, unsigned char *buf, size_t len) {
     auto *bio = static_cast<BioCtx *>(ctx);
-    int r = bio->socket.recv(buf, len, bio->timeoutMs);
+    int r = bio->socket.recv(buf, len, bio->remaining());
     if (r >= 0) return r;
     if (bio->socket.timedOut()) {
         bio->timedOut = true;
@@ -91,9 +110,24 @@ extern "C" int mbedtls_hardware_poll(void *, unsigned char *out, size_t len, siz
 #endif
 
 static int entropySource(void *, unsigned char *out, size_t len, size_t *olen) {
+#if defined(__XBOX360__)
+    // Never promote the generic socket PRNG fallback to a strong TLS source.
+    return mbedtls_hardware_poll(nullptr, out, len, olen);
+#else
     SE_Socket::randomBytes(out, len);
     *olen = len;
     return 0;
+#endif
+}
+
+static mbedtls_x509_crt *caChain() {
+    static mbedtls_x509_crt chain;
+    static const bool loaded = [] {
+        mbedtls_x509_crt_init(&chain);
+        const auto pem = loadCaBundle();
+        return !pem.empty() && mbedtls_x509_crt_parse(&chain, pem.data(), pem.size()) >= 0;
+    }();
+    return loaded ? &chain : nullptr;
 }
 
 TlsStream::TlsStream(SE_Socket &socket) : impl(new Impl(socket)) {}
@@ -118,7 +152,13 @@ bool TlsStream::handshake(const std::string &hostname, int timeoutMs) {
 
 #endif
     if ((ret = mbedtls_ssl_config_defaults(&impl->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) != 0) return fail("ssl config", ret);
-    mbedtls_ssl_conf_authmode(&impl->conf, MBEDTLS_SSL_VERIFY_NONE);
+    mbedtls_x509_crt *ca = caChain();
+    if (!ca) {
+        lastError = "Failed to load CA certificates";
+        return false;
+    }
+    mbedtls_ssl_conf_authmode(&impl->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain(&impl->conf, ca, nullptr);
 #ifdef XODK
     mbedtls_ssl_conf_rng(&impl->conf, xodk::network::tls::GenerateRandomBytes, nullptr);
 #else
@@ -132,37 +172,39 @@ bool TlsStream::handshake(const std::string &hostname, int timeoutMs) {
     if ((ret = mbedtls_ssl_set_hostname(&impl->ssl, hostname.c_str())) != 0) return fail("set hostname", ret);
     mbedtls_ssl_set_bio(&impl->ssl, &impl->bio, bioSend, bioRecv, nullptr);
 
-    impl->bio.timeoutMs = timeoutMs;
-    impl->bio.timedOut = false;
+    impl->bio.begin(timeoutMs);
     int r;
     while ((r = mbedtls_ssl_handshake(&impl->ssl)) != 0) {
         if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
             if (impl->bio.timedOut) return fail("handshake timed out", r);
             continue;
         }
+        const uint32_t flags = mbedtls_ssl_get_verify_result(&impl->ssl);
+        if (flags != 0 && flags != (uint32_t)-1) {
+            char hex[16];
+            snprintf(hex, sizeof(hex), "0x%08X", (unsigned)flags);
+            lastError = std::string("certificate verification failed ") + hex;
+            return false;
+        }
         return fail("handshake", r);
     }
-    impl->bio.timeoutMs = 30000;
     return true;
 }
 
 int TlsStream::read(void *buf, size_t len, int timeoutMs) {
-    impl->bio.timeoutMs = timeoutMs;
-    impl->bio.timedOut = false;
+    impl->bio.begin(timeoutMs);
     for (;;) {
         int r = mbedtls_ssl_read(&impl->ssl, static_cast<unsigned char *>(buf), len);
         if (r >= 0) return r;
         if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == MBEDTLS_ERR_SSL_CONN_EOF) return 0;
         if (r == MBEDTLS_ERR_SSL_WANT_READ && !impl->bio.timedOut) continue;
-        if (r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-        if (r == SE_TLS_ERR_RECV_FAILED && !impl->bio.socket.timedOut()) return 0;
+        if (r == MBEDTLS_ERR_SSL_WANT_WRITE && !impl->bio.timedOut) continue;
         return -1;
     }
 }
 
 int TlsStream::write(const void *buf, size_t len, int timeoutMs) {
-    impl->bio.timeoutMs = timeoutMs;
-    impl->bio.timedOut = false;
+    impl->bio.begin(timeoutMs);
     size_t done = 0;
     while (done < len) {
         int r = mbedtls_ssl_write(&impl->ssl, static_cast<const unsigned char *>(buf) + done, len - done);
@@ -184,5 +226,6 @@ bool TlsStream::timedOut() const {
 }
 
 void TlsStream::close() {
+    impl->bio.begin(1000);
     mbedtls_ssl_close_notify(&impl->ssl);
 }

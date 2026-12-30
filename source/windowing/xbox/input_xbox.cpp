@@ -5,10 +5,14 @@
 #include <blockExecutor.hpp>
 #include <cstdint>
 #include <cstring>
+#include <gamepad_config.hpp>
 #include <input.hpp>
 #include <log.hpp>
 #include <math.hpp>
 #include <renderer.hpp>
+#ifdef ENABLE_MENU
+#include <menuManager.hpp>
+#endif
 #include <runtime.hpp>
 
 #ifdef __XBOX__
@@ -25,6 +29,8 @@ static std::array<uint32_t, 4> padIds{};
 #endif
 
 InputDevice_Xbox::InputDevice_Xbox() {
+    Input::setControllerType(ControllerType::Xbox);
+    GamepadConfig::setBackendSupported(true);
     xodk_usb_start();
     xodk_xid_register_driver();
 }
@@ -186,7 +192,9 @@ void InputDevice_Xbox::getInput() {
         Input::mousePointer.x = std::clamp((float)Input::mousePointer.x, -Scratch::projectWidth * 0.5f, Scratch::projectWidth * 0.5f);
         Input::mousePointer.y = std::clamp((float)Input::mousePointer.y, -Scratch::projectHeight * 0.5f, Scratch::projectHeight * 0.5f);
     }
+
 #endif
+    GamepadConfig::updateFromButtons(true);
 
     if (!Input::inputKeys.empty()) {
         Input::inputKeys.push_back("any");
@@ -197,9 +205,9 @@ void InputDevice_Xbox::getInput() {
     const bool startPressed = std::find(Input::inputButtons.begin(), Input::inputButtons.end(), "start") != Input::inputButtons.end();
     if (startPressed && !previousStart && Scratch::stageSprite != nullptr &&
 #ifdef ENABLE_MENU
-        Scratch::pauseMenu == nullptr &&
+        MenuManager::currentMenu == MenuId::Ingame &&
 #endif
-        BlockExecutor::stopClicked) {
+        Scratch::stoppedByRequest) {
         Scratch::greenFlagClicked();
         Log::log("Xbox Start: restarted stopped project.");
     }
@@ -207,12 +215,8 @@ void InputDevice_Xbox::getInput() {
 #endif
     BlockExecutor::executeKeyHats();
     XboxMenuTrace::gameFrame();
+    GamepadConfig::applyCursor();
     BlockExecutor::doSpriteClicking();
-}
-
-std::string InputDevice_Xbox::openSoftwareKeyboard(const char *hintText) {
-    (void)hintText;
-    return "";
 }
 
 void InputDevice_Xbox::setClipboardText(const std::string &text) {

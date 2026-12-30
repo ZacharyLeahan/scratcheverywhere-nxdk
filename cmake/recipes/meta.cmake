@@ -11,4 +11,5 @@ set(CATALOG_RECIPES
     mbedtls:mbedtls.cmake
     cafeglsl:cafeglsl.cmake
     sljit:sljit.cmake
+    metal-cpp:metal-cpp.cmake
 )

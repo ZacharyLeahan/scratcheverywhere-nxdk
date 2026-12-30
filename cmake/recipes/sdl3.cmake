@@ -10,7 +10,7 @@ endfunction()
 
 function(_recipe_SDL3_system)
     if(XBOX)
-        return() # XODK provides SDL3; never use the host's
+        return() # XODK provides its own SDL interfaces; never use the host's
     endif()
 
     cl_format_pkgconfig_req("sdl3" "${CL_VERSION_REQ}" PKG_SPEC)
@@ -59,6 +59,10 @@ function(_recipe_SDL3_package)
 endfunction()
 
 function(_recipe_SDL3_source)
+    if(XBOX)
+        message(FATAL_ERROR "XODK supplies SDL interfaces in its runtime; a separate SDL3 port must not be linked")
+    endif()
+
     set(SDL_BUILD_SHARED "ON")
     set(SDL_BUILD_STATIC "ON")
 

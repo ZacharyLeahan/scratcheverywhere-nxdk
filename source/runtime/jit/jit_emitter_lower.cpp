@@ -30,8 +30,7 @@ struct Num {
 } // namespace
 
 bool Emitter::lowerBlock(BytecodeJitIR::BlockId blockId) {
-    const long limit = lowerLimit();
-    if (limit <= 0 || lowered_ >= static_cast<uint32_t>(limit) || !shadowSupported) return false;
+    if (!shadowSupported) return false;
     namespace IR = BytecodeJitIR;
     const std::vector<IR::Block> &blocks = hir_.function.blocks;
     const IR::Block &head = blocks[blockId];
@@ -180,7 +179,7 @@ bool Emitter::lowerBlock(BytecodeJitIR::BlockId blockId) {
                 if (slot == static_cast<uint32_t>(region.shadowSlot) || isCounterPin(slot)) return false;
                 if (emit) {
                     storeF(slot, value[instr.args[0]].reg);
-                    lir::emitOp1(c_, lir::MOV, lir::MEM1(lir::S0), dirtyOffset(k), lir::IMM, 2);
+                    lir::emitOp1(c_, lir::MOV, lir::MEM1(lir::S0), dirtyOffset(k), lir::IMM, Dirty::ValueNumber);
                 }
                 Num n = value[instr.args[0]];
                 if (const int pin = pinOf(slot); pin >= 0) {
@@ -244,10 +243,9 @@ bool Emitter::lowerBlock(BytecodeJitIR::BlockId blockId) {
     for (size_t i = 0; i < pointers.size(); i++) {
         const lir::Int pointer = lir::R3 + static_cast<lir::Int>(i);
         lir::emitOp2(c_, lir::ADD, pointer, 0, lir::S1, 0, lir::IMM, static_cast<lir::Word>(pointers[i] - 1));
-        slow.push_back(lir::emitCmp(c_, lir::GREATER_EQUAL, pointer, 0, lir::IMM, 0x7fffffff));
-        lir::emitOp2(c_, lir::MUL, pointer, 0, pointer, 0, lir::IMM, layout.valueSize);
-        lir::emitOp2(c_, lir::ADD, pointer, 0, pointer, 0, lir::S4, 0);
         slow.push_back(lir::emitCmp(c_, lir::GREATER_EQUAL, pointer, 0, lir::S5, 0));
+        lir::emitOp2(c_, lir::SHL, pointer, 0, pointer, 0, lir::IMM, layout.valueShift);
+        lir::emitOp2(c_, lir::ADD, pointer, 0, pointer, 0, lir::S4, 0);
         lir::emitOp1(c_, lir::MOV_U16, lir::R2, 0, lir::MEM1(pointer), layout.tag);
         slow.push_back(lir::emitCmp(c_, lir::NOT_EQUAL, lir::R2, 0, lir::IMM, expectedTag));
     }

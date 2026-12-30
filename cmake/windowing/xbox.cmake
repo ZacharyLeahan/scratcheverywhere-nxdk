@@ -1,1 +1,1 @@
-# Xbox (XODK) NV2A direct windowing backend
+# The Xbox windowing backend uses the SDK video and input interfaces.

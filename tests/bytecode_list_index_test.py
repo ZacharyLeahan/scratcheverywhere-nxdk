@@ -4,9 +4,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import sys
+import os
 root = Path(__file__).resolve().parents[1]
-cache = root / 'build-xbox/.cache/catalog'
-json_include = next(cache.glob('*/src/include/nlohmann/json.hpp')).parents[1]
+cache = root / os.environ.get('BUILD_DIR', 'build-xodk') / '.cache/catalog'
+json_include = next(cache.glob('*/src/src/yyjson.h')).parent
 expected_include = next(cache.glob('*/src/include/nonstd/expected.hpp')).parents[1]
 ryu = next(cache.glob('*/src/ryu/d2s.c')).parents[1]
 executor = (root/'source/runtime/bytecode_executor.cpp').read_text()
@@ -18,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='bytecode-list-index-') as tmp:
     (tmp/'se_export.hpp').write_text('#pragma once\n#define SE_EXPORT\n')
     (tmp/'os.hpp').write_text('#pragma once\n')
     (tmp/'renderer.hpp').write_text("""#pragma once
- enum class Renderers { SDL1, SDL2, SDL3, Xbox, NV2A, GX2, OpenGL, OpenGLCore, GDI, D3D9, Headless };
+ enum class Renderers { SDL1, SDL2, SDL3, Xbox, Xbox360, Metal, Playdate, Flatland, GX2, OpenGL, OpenGLCore, GDI, D3D9, Headless };
  namespace Render { inline Renderers currentRenderer = Renderers::Headless; }
 """)
     (tmp/'log.hpp').write_text("""#pragma once
@@ -26,7 +27,9 @@ with tempfile.TemporaryDirectory(prefix='bytecode-list-index-') as tmp:
 namespace Log { inline void logCritical(std::string, bool) {} }
 """)
     (tmp/'test.cpp').write_text(r'''
-#include "value.hpp"
+#include "value_list.hpp"
+#include "compiler_hints.hpp"
+#include <cassert>
 #include <chrono>
 #include <iostream>
 #include <limits>
@@ -46,15 +49,19 @@ size_t referenceIndex(const TrackedValue &v, size_t size) {
     return i<0 || i>=double(size) ? size : size_t(i);
 }
 #define Value TrackedValue
-struct List { std::vector<Value> items; };
+struct List { ValueList items; };
 constexpr unsigned BYTECODE_MAX_LIST_ITEMS=200000;
-'''+resolver+r'''
+
 struct Thread { List *list; std::vector<Value> valueStack; unsigned pc=0; };
 enum class BytecodeStackKind { Value };
-enum class BytecodeOp { DeleteFromList, DeleteAllOfList, InsertInList, ReplaceInList, ItemOfList };
-struct Instruction { unsigned a=0; };
+enum class BytecodeOp { InsertThenDelete, DeleteFromList, DeleteAllOfList, InsertInList, ReplaceInList, ItemOfList };
+struct Instruction { unsigned a=0, b=0; };
+using BytecodeInstruction = Instruction;
+using BytecodeThread = Thread;
+constexpr unsigned bytecodeKeepText=0;
 List *listAt(Thread &thread, unsigned) { return thread.list; }
 Value popValue(Thread &thread, BytecodeStackKind) { auto v=std::move(thread.valueStack.back()); thread.valueStack.pop_back(); return v; }
+'''+resolver+r'''
 constexpr unsigned MAX_LIST_ITEMS=200000;
 #define SE_CASE(name) case BytecodeOp::name:
 #define SE_NEXT() return
@@ -68,7 +75,7 @@ void referenceExecute(BytecodeOp op, Thread &t) {
         Value result;
         if(list && !list->items.empty()) {
             const auto i=referenceIndex(index,list->items.size());
-            if(i<list->items.size()) result=list->items[i];
+            if(i<list->items.size()) result=list->items.get(i);
         }
         t.valueStack.push_back(result);
     } else if(op==BytecodeOp::DeleteFromList) {
@@ -77,19 +84,19 @@ void referenceExecute(BytecodeOp op, Thread &t) {
             if(text=="all") list->items.clear();
             else if(text=="last" && !list->items.empty()) list->items.pop_back();
             else if((text=="random" || text=="any") && !list->items.empty())
-                list->items.erase(list->items.begin()+fastRandomBelow(list->items.size()));
+                list->items.erase(fastRandomBelow(list->items.size()));
             else {
                 const double d=index.get<double>();
                 const double i=std::floor(d)-1;
                 if(std::isfinite(d) && i>=0 && i<double(list->items.size()))
-                    list->items.erase(list->items.begin()+size_t(i));
+                    list->items.erase(size_t(i));
             }
         }
     } else {
         Value item=t.valueStack.back(); t.valueStack.pop_back();
         if(list && op==BytecodeOp::ReplaceInList && !list->items.empty()) {
             const auto i=referenceIndex(index,list->items.size());
-            if(i<list->items.size()) list->items[i]=item;
+            if(i<list->items.size()) list->items.set(i,item);
         } else if(list && op==BytecodeOp::InsertInList) {
             const auto text=index.asString();
             size_t pos=list->items.size()+1;
@@ -100,7 +107,7 @@ void referenceExecute(BytecodeOp op, Thread &t) {
                 if(std::isfinite(d) && i>=0 && i<=double(list->items.size())) pos=size_t(i);
             }
             if(pos<=list->items.size()) {
-                list->items.insert(list->items.begin()+pos,item);
+                list->items.insert(pos,item);
                 if(list->items.size()>MAX_LIST_ITEMS) list->items.pop_back();
             }
         }
@@ -126,7 +133,7 @@ int main(int argc,char**) {
     for(const auto &v:values) for(int count : {-1,0,1,3,200000})
     for(auto op : {BytecodeOp::DeleteFromList,BytecodeOp::InsertInList,BytecodeOp::ReplaceInList,BytecodeOp::ItemOfList}) {
         List original;
-        for(int i=0;i<count;++i) original.items.emplace_back(i+10);
+        for(int i=0;i<count;++i) original.items.push_back(Value(i+10));
         List a=original,b=original;
         Thread t1{count<0?nullptr:&a}, t2{count<0?nullptr:&b};
         t1.valueStack.emplace_back(12345); // preserved caller stack
@@ -134,7 +141,7 @@ int main(int argc,char**) {
         t1.valueStack.push_back(v); t2.valueStack=t1.valueStack;
         rng=7; randomCalls=0; referenceExecute(op,t1); const auto calls=randomCalls;
         rng=7; randomCalls=0; execute(op,t2); assert(randomCalls==calls);
-        assert(t1.pc==t2.pc); same(a.items,b.items); same(t1.valueStack,t2.valueStack);
+        assert(t1.pc==t2.pc); same({a.items.begin(),a.items.end()},{b.items.begin(),b.items.end()}); same(t1.valueStack,t2.valueStack);
     }
     for(const auto &v:values) resolveListIndex(v,1000);
     std::cout<<"PASS: numeric/string/boolean/color indices, missing lists, empty lists, bounds, insertion cap, RNG calls and VM stacks; shared list helpers\n";
@@ -156,9 +163,10 @@ int main(int argc,char**) {
 #undef Value
 ''')
     subprocess.run(['cc','-O2','-I'+str(ryu),'-c',str(ryu/'ryu/d2s.c'),'-o',str(tmp/'d2s.o')],check=True)
+    subprocess.run(['cc','-O2','-c',str(json_include/'yyjson.c'),'-o',str(tmp/'yyjson.o')],check=True)
     includes = [tmp,root/'include',root/'include/runtime',json_include,expected_include,ryu]
     command = ['c++','-std=c++17','-O2','-include','vector']
     if not benchmark: command += ['-fsanitize=address,undefined']
     command += ['-I'+str(p) for p in includes]
-    subprocess.run(command+[str(tmp/'test.cpp'),str(root/'source/runtime/value.cpp'),str(root/'source/runtime/math.cpp'),str(root/'source/runtime/conversions.cpp'),str(tmp/'d2s.o'),'-o',str(tmp/'test')],check=True)
+    subprocess.run(command+[str(tmp/'test.cpp'),str(root/'source/runtime/value.cpp'),str(root/'source/runtime/math.cpp'),str(root/'source/runtime/conversions.cpp'),str(tmp/'d2s.o'),str(tmp/'yyjson.o'),'-o',str(tmp/'test')],check=True)
     subprocess.run([str(tmp/'test')] + (['--benchmark'] if benchmark else []),check=True)

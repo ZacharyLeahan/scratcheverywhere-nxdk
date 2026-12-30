@@ -66,11 +66,81 @@ ExitDescriptor &Emitter::makeExit(BytecodeIndex pc, uint32_t result, const AbsSt
     return d;
 }
 
-void Emitter::emitExitAt(BytecodeIndex pc, uint32_t result, const AbsState &state) {
+void Emitter::emitExitAt(BytecodeIndex pc, uint32_t result, const AbsState &state, bool suppressReentry) {
     ExitDescriptor &d = makeExit(pc, result, state);
+    d.suppressReentry = suppressReentry;
     emitSpill();
     lir::emitOp1(c_, lir::MOV, lir::R1, 0, lir::IMM, reinterpret_cast<lir::Word>(&d));
     exitJumps_.push_back(lir::emitJump(c_, lir::JUMP));
+}
+
+void Emitter::emitIsland(BytecodeIndex pc, const BytecodeInstruction &instr) {
+    emitExitAt(pc, static_cast<uint32_t>(BytecodeJit::Result::Interpret), state_, true);
+
+    const auto popNative = [&]() {
+        const BytecodeIndex slot = instr.a;
+        const BytecodeIndex start = chunk_.paramKindsStart[slot], count = chunk_.paramKindsCount[slot];
+        for (BytecodeIndex i = 0; i < count; i++) {
+            switch (chunk_.paramKinds[start + i]) {
+            case BytecodeStackKind::Number:
+                state_.numbers--;
+                break;
+            case BytecodeStackKind::Boolean:
+                state_.booleans--;
+                break;
+            case BytecodeStackKind::String:
+                state_.strings.pop_back();
+                break;
+            case BytecodeStackKind::Color:
+                break;
+            default:
+                state_.values.pop_back();
+                break;
+            }
+        }
+    };
+    const auto pushValue = [&]() {
+        AbsValue v;
+        v.kind = ValueEntry::Opaque;
+        state_.values.push_back(v);
+        maxValues_ = std::max(maxValues_, static_cast<uint32_t>(state_.values.size()));
+    };
+
+    switch (instr.op) {
+    case BytecodeOp::Wait:
+        state_.numbers--;
+        break;
+    case BytecodeOp::BroadcastAndWait:
+        state_.strings.pop_back();
+        break;
+    case BytecodeOp::PlaySoundUntilDone:
+        state_.values.pop_back();
+        break;
+    case BytecodeOp::CallLegacyReporter:
+        pushValue();
+        break;
+    case BytecodeOp::CallLegacyStatement:
+    case BytecodeOp::EscapeToLegacyThread:
+        break;
+    case BytecodeOp::CallNativeNumber:
+        popNative();
+        state_.numbers++;
+        maxNumbers_ = std::max(maxNumbers_, state_.numbers);
+        break;
+    case BytecodeOp::CallNativeBoolean:
+        popNative();
+        state_.booleans++;
+        maxBooleans_ = std::max(maxBooleans_, state_.booleans);
+        break;
+    case BytecodeOp::CallNativeValue:
+    case BytecodeOp::CallNativeBlockingValue:
+        popNative();
+        pushValue();
+        break;
+    default:
+        popNative();
+        break;
+    }
 }
 
 bool Emitter::emitFrameExit(BytecodeIndex pc, uint32_t result, const std::vector<BytecodeJitIR::ValueId> &frame, const std::function<FrameLocation(BytecodeJitIR::ValueId)> &locate) {
@@ -112,7 +182,9 @@ bool Emitter::emitFrameExit(BytecodeIndex pc, uint32_t result, const std::vector
 
 void Emitter::emitBackEdgeThenJump(BytecodeIndex target, const AbsState &stateAtTarget) {
     lir::emitOp2(c_, lir::SUB32 | lir::SET_Z, lir::S2, 0, lir::S2, 0, lir::IMM, 1);
-    pendJump(lir::emitJump(c_, lir::NOT_ZERO), target);
+    const bool hasLoop = inline_ == nullptr && loopHeads_.count(target) != 0;
+    if (hasLoop && active_ == nullptr) pendingNormal_.push_back({lir::emitJump(c_, lir::NOT_ZERO), target});
+    else pendJump(lir::emitJump(c_, lir::NOT_ZERO), target);
     lir::emitOp1(c_, lir::MOV32, lir::S2, 0, lir::IMM, pollInterval());
     lir::emitOp1(c_, lir::MOV, lir::R0, 0, lir::S0, 0);
     lir::emitOp1(c_, lir::MOV, lir::R1, 0, lir::IMM, static_cast<lir::Word>(target));
@@ -123,6 +195,11 @@ void Emitter::emitBackEdgeThenJump(BytecodeIndex target, const AbsState &stateAt
     lir::setLabel(switchCode, lir::emitLabel(c_));
     emitExitAt(target, static_cast<uint32_t>(BytecodeJit::Result::Interpret), stateAtTarget);
     lir::setLabel(keepGoing, lir::emitLabel(c_));
+    if (hasLoop) {
+        emitSpill();
+        pending_.push_back({lir::emitJump(c_, lir::JUMP), labelFor(target)});
+        return;
+    }
     pendUnconditional(target);
 }
 
